@@ -1,2 +1,0 @@
-# HisabApp
-Daily hisab
