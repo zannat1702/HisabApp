@@ -1,7 +1,15 @@
 package com.hisab.assistant.ui
 
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,13 +26,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.ListAlt
 import androidx.compose.material.icons.filled.Person
@@ -45,6 +56,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -54,6 +66,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -64,17 +77,29 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.launch
+
+private val LightGreenHeaderFooter = Color(0xFFDCFCE7)
+private val LightGreenIndicator = Color(0xFFBBF7D0)
+private val DarkGreenText = Color(0xFF14532D)
 
 private enum class AppRoute(val title: String) {
     HOME("হোমপেজ"),
@@ -126,9 +151,35 @@ private fun formatTk(value: Double): String {
     return "৳$clean"
 }
 
+private fun savePickedImageToInternalStorage(context: Context, uri: Uri): String? {
+    return try {
+        val input = context.contentResolver.openInputStream(uri) ?: return null
+        val outFile = File(context.filesDir, "profile_avatar.jpg")
+        FileOutputStream(outFile).use { output ->
+            input.copyTo(output)
+        }
+        input.close()
+        outFile.absolutePath
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun loadImageBitmapFromPath(path: String?): ImageBitmap? {
+    if (path.isNullOrBlank()) return null
+    return try {
+        val file = File(path)
+        if (!file.exists()) return null
+        BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+    } catch (_: Exception) {
+        null
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HisabAppRoot() {
+    val context = LocalContext.current
     var currentRoute by remember { mutableStateOf(AppRoute.HOME) }
     var previousRouteBeforeLedger by remember { mutableStateOf(AppRoute.HOME) }
 
@@ -137,6 +188,15 @@ fun HisabAppRoot() {
 
     // প্রোফাইল ও সেটিংস স্টেট
     var userName by remember { mutableStateOf("ব্যবহারকারী") }
+    var profileImagePath by remember {
+        mutableStateOf<String?>(
+            File(context.filesDir, "profile_avatar.jpg").takeIf { it.exists() }?.absolutePath
+        )
+    }
+    val profileBitmap = remember(profileImagePath) {
+        loadImageBitmapFromPath(profileImagePath)
+    }
+
     val occupationList = remember {
         mutableStateListOf("ব্যবসায়ী", "দোকানদার", "চাকরিজীবী", "ফ্রিল্যান্সার", "কৃষক")
     }
@@ -187,13 +247,29 @@ fun HisabAppRoot() {
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = LightGreenHeaderFooter,
+                    titleContentColor = DarkGreenText,
+                    navigationIconContentColor = DarkGreenText,
+                    actionIconContentColor = DarkGreenText
+                ),
                 title = {
-                    Text(
-                        text = currentRoute.title,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HeaderProfileAvatar(
+                            bitmap = profileBitmap,
+                            size = 44.dp,
+                            onClick = { currentRoute = AppRoute.SETTINGS }
+                        )
+                        Text(
+                            text = currentRoute.title,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 },
                 navigationIcon = {
                     if (currentRoute == AppRoute.LEDGER_LIST) {
@@ -216,36 +292,51 @@ fun HisabAppRoot() {
         },
         bottomBar = {
             if (currentRoute != AppRoute.LEDGER_LIST) {
-                NavigationBar {
+                val itemColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = DarkGreenText,
+                    selectedTextColor = DarkGreenText,
+                    indicatorColor = LightGreenIndicator,
+                    unselectedIconColor = DarkGreenText.copy(alpha = 0.7f),
+                    unselectedTextColor = DarkGreenText.copy(alpha = 0.7f)
+                )
+                NavigationBar(
+                    containerColor = LightGreenHeaderFooter,
+                    contentColor = DarkGreenText
+                ) {
                     NavigationBarItem(
                         selected = currentRoute == AppRoute.HOME,
                         onClick = { currentRoute = AppRoute.HOME },
                         icon = { Icon(Icons.Filled.Home, contentDescription = null) },
-                        label = { Text("হোমপেজ", maxLines = 1) }
+                        label = { Text("হোমপেজ", maxLines = 1) },
+                        colors = itemColors
                     )
                     NavigationBarItem(
                         selected = currentRoute == AppRoute.INCOME,
                         onClick = { currentRoute = AppRoute.INCOME },
                         icon = { Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null) },
-                        label = { Text("আয়", maxLines = 1) }
+                        label = { Text("আয়", maxLines = 1) },
+                        colors = itemColors
                     )
                     NavigationBarItem(
                         selected = currentRoute == AppRoute.EXPENSE,
                         onClick = { currentRoute = AppRoute.EXPENSE },
                         icon = { Icon(Icons.Filled.RemoveCircleOutline, contentDescription = null) },
-                        label = { Text("ব্যয়", maxLines = 1) }
+                        label = { Text("ব্যয়", maxLines = 1) },
+                        colors = itemColors
                     )
                     NavigationBarItem(
                         selected = currentRoute == AppRoute.TRANSACTION,
                         onClick = { currentRoute = AppRoute.TRANSACTION },
                         icon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null) },
-                        label = { Text("লেনদেন", maxLines = 1) }
+                        label = { Text("লেনদেন", maxLines = 1) },
+                        colors = itemColors
                     )
                     NavigationBarItem(
                         selected = currentRoute == AppRoute.SETTINGS,
                         onClick = { currentRoute = AppRoute.SETTINGS },
                         icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                        label = { Text("সেটিংস", maxLines = 1) }
+                        label = { Text("সেটিংস", maxLines = 1) },
+                        colors = itemColors
                     )
                 }
             }
@@ -419,6 +510,29 @@ fun HisabAppRoot() {
                     SettingsScreen(
                         userName = userName,
                         onNameChange = { userName = it },
+                        profileBitmap = profileBitmap,
+                        onPickImage = { uri ->
+                            val savedPath = savePickedImageToInternalStorage(context, uri)
+                            if (savedPath != null) {
+                                profileImagePath = savedPath
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("ছবি যুক্ত করা হয়েছে")
+                                }
+                            } else {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("ছবি লোড করা যায়নি")
+                                }
+                            }
+                        },
+                        onRemoveImage = {
+                            profileImagePath?.let { path ->
+                                runCatching { File(path).delete() }
+                            }
+                            profileImagePath = null
+                            scope.launch {
+                                snackbarHostState.showSnackbar("ছবি সরানো হয়েছে")
+                            }
+                        },
                         occupations = occupationList,
                         selectedOccupation = selectedOccupation,
                         onSelectOccupation = { selectedOccupation = it },
@@ -448,6 +562,39 @@ fun HisabAppRoot() {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HeaderProfileAvatar(
+    bitmap: ImageBitmap?,
+    size: Dp,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Color.White)
+            .border(1.5.dp, DarkGreenText.copy(alpha = 0.4f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = "প্রোফাইল ছবি",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Filled.Person,
+                contentDescription = "প্রোফাইল",
+                tint = DarkGreenText,
+                modifier = Modifier.size(size * 0.62f)
+            )
         }
     }
 }
@@ -1010,7 +1157,6 @@ private fun TransactionScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // প্রথমে লেনদেনের ধরন ড্রপডাউন: দোকানের বাকি, ঋণ, আমি পাবো
         item {
             SimpleDropdownField(
                 label = "লেনদেনের ধরন নির্বাচন করুন",
@@ -1033,7 +1179,6 @@ private fun TransactionScreen(
             )
         }
 
-        // নাম ড্রপডাউন + নিচে নতুন যুক্ত করার অপশন
         item {
             val partyFieldLabel = when (selectedKind) {
                 LedgerKind.SHOP_DUE -> "দোকানের নাম"
@@ -1111,7 +1256,6 @@ private fun TransactionScreen(
             }
         }
 
-        // নির্বাচিত ধরন অনুযায়ী ইনপুট ফিল্ডগুলো
         item {
             when (selectedKind) {
                 LedgerKind.SHOP_DUE -> {
@@ -1306,6 +1450,9 @@ private fun InfoSummaryBox(rows: List<Pair<String, String>>) {
 private fun SettingsScreen(
     userName: String,
     onNameChange: (String) -> Unit,
+    profileBitmap: ImageBitmap?,
+    onPickImage: (Uri) -> Unit,
+    onRemoveImage: () -> Unit,
     occupations: List<String>,
     selectedOccupation: String,
     onSelectOccupation: (String) -> Unit,
@@ -1317,112 +1464,202 @@ private fun SettingsScreen(
     var showAddOccupationBox by remember { mutableStateOf(false) }
     var newOccupationInput by remember { mutableStateOf("") }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onPickImage(uri)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text(
-            text = "প্রোফাইল ও সেটিংস",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold
-        )
+        item {
+            Text(
+                text = "প্রোফাইল ও সেটিংস",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        }
 
-        OutlinedTextField(
-            value = nameInput,
-            onValueChange = { nameInput = it },
-            label = { Text("নাম") },
-            leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
+        item {
+            OutlinedTextField(
+                value = nameInput,
+                onValueChange = { nameInput = it },
+                label = { Text("নাম") },
+                leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
 
-        DropdownWithAddOption(
-            label = "পেশা নির্বাচন করুন",
-            items = occupations,
-            selectedItem = selectedOccupation,
-            addOptionText = "নতুন পেশা যোগ করুন",
-            onSelectItem = { occ ->
-                onSelectOccupation(occ)
-                showAddOccupationBox = false
-            },
-            onClickAddOption = {
-                showAddOccupationBox = true
-            }
-        )
-
-        if (showAddOccupationBox) {
+        // নামের নিচে ছবি যুক্ত করার অপশন
+        item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("নতুন পেশা যোগ করুন", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    OutlinedTextField(
-                        value = newOccupationInput,
-                        onValueChange = { newOccupationInput = it },
-                        label = { Text("নতুন পেশার নাম লিখুন") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                val clean = newOccupationInput.trim()
-                                if (clean.isNotEmpty()) {
-                                    onAddOccupation(clean)
-                                    newOccupationInput = ""
-                                    showAddOccupationBox = false
-                                    onSavedMessage("নতুন পেশা '$clean' যুক্ত করা হয়েছে")
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("যোগ করুন")
+                    HeaderProfileAvatar(
+                        bitmap = profileBitmap,
+                        size = 64.dp,
+                        onClick = {
+                            imagePickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
                         }
-                        OutlinedButton(
-                            onClick = { showAddOccupationBox = false },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("বাতিল")
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "ছবি যুক্ত করুন",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    imagePickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AddPhotoAlternate,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("ছবি বাছুন", fontSize = 12.sp, maxLines = 1)
+                            }
+
+                            if (profileBitmap != null) {
+                                OutlinedButton(
+                                    onClick = onRemoveImage,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(2.dp))
+                                    Text("সরান", fontSize = 12.sp, maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        Button(
-            onClick = {
-                val finalName = nameInput.trim().ifEmpty { "ব্যবহারকারী" }
-                onNameChange(finalName)
-                onSavedMessage("সেটিংস সংরক্ষণ করা হয়েছে")
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-        ) {
-            Text("সেটিংস সংরক্ষণ করুন", fontWeight = FontWeight.Bold)
+        item {
+            DropdownWithAddOption(
+                label = "পেশা নির্বাচন করুন",
+                items = occupations,
+                selectedItem = selectedOccupation,
+                addOptionText = "নতুন পেশা যোগ করুন",
+                onSelectItem = { occ ->
+                    onSelectOccupation(occ)
+                    showAddOccupationBox = false
+                },
+                onClickAddOption = {
+                    showAddOccupationBox = true
+                }
+            )
+
+            if (showAddOccupationBox) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("নতুন পেশা যোগ করুন", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                            value = newOccupationInput,
+                            onValueChange = { newOccupationInput = it },
+                            label = { Text("নতুন পেশার নাম লিখুন") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val clean = newOccupationInput.trim()
+                                    if (clean.isNotEmpty()) {
+                                        onAddOccupation(clean)
+                                        newOccupationInput = ""
+                                        showAddOccupationBox = false
+                                        onSavedMessage("নতুন পেশা '$clean' যুক্ত করা হয়েছে")
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("যোগ করুন")
+                            }
+                            OutlinedButton(
+                                onClick = { showAddOccupationBox = false },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("বাতিল")
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        HorizontalDivider()
+        item {
+            Button(
+                onClick = {
+                    val finalName = nameInput.trim().ifEmpty { "ব্যবহারকারী" }
+                    onNameChange(finalName)
+                    onSavedMessage("সেটিংস সংরক্ষণ করা হয়েছে")
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text("সেটিংস সংরক্ষণ করুন", fontWeight = FontWeight.Bold)
+            }
+        }
 
-        OutlinedButton(
-            onClick = onOpenLedgerList,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-        ) {
-            Icon(Icons.Filled.ReceiptLong, contentDescription = null)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("দোকানদার ও লেনদেনের তালিকা", fontWeight = FontWeight.Bold)
+        item {
+            HorizontalDivider()
+        }
+
+        item {
+            OutlinedButton(
+                onClick = onOpenLedgerList,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Icon(Icons.Filled.ReceiptLong, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("দোকানদার ও লেনদেনের তালিকা", fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
