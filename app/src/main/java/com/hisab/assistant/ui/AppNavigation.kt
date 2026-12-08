@@ -1,5 +1,14 @@
 package com.hisab.assistant.ui
 
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -7,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -14,9 +24,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -335,8 +345,16 @@ fun MainAppScreen() {
         VoiceSessionDialog(
             wakeCommand = wakeCommand,
             sleepCommand = sleepCommand,
+            knownIncomeSources = incomeSources,
+            knownExpenseCategories = expenseCategories,
             knownParties = partyList.map { it.name },
             onDismiss = { showVoiceChatDialog = false },
+            onApplyIncome = { source, amount, rawText ->
+                addIncome(source, amount, "ভয়েস: $rawText")
+            },
+            onApplyExpense = { category, amount, rawText ->
+                addExpense(category, amount, "ভয়েস: $rawText")
+            },
             onApplyVoiceTransaction = { party, total, paid ->
                 addTransaction(party, total, paid, "ভয়েস অ্যাসিস্ট্যান্ট থেকে সংরক্ষিত")
             }
@@ -1047,20 +1065,221 @@ fun SettingsTab(
 fun VoiceSessionDialog(
     wakeCommand: String,
     sleepCommand: String,
+    knownIncomeSources: List<String>,
+    knownExpenseCategories: List<String>,
     knownParties: List<String>,
     onDismiss: () -> Unit,
+    onApplyIncome: (source: String, amount: Double, rawText: String) -> Unit,
+    onApplyExpense: (category: String, amount: Double, rawText: String) -> Unit,
     onApplyVoiceTransaction: (party: String, total: Double, paid: Double) -> Unit
 ) {
+    val context = LocalContext.current
+
     var spokenInput by remember { mutableStateOf("") }
+    var isListening by remember { mutableStateOf(false) }
+    var isSpeaking by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("মাইক্রোফোনে চাপ দিয়ে কথা বলুন") }
+
     var chatMessages by remember {
         mutableStateOf(
             listOf(
-                "অ্যাসিস্ট্যান্ট: বলুন, আজকের হিসাব বা লেনদেন কী? (চালু কমান্ড: \"$wakeCommand\", বন্ধ কমান্ড: \"$sleepCommand\")"
+                "অ্যাসিস্ট্যান্ট: আয়, ব্যয় বা বাকি লেনদেন বলুন। (চালু কমান্ড: \"$wakeCommand\", বন্ধ কমান্ড: \"$sleepCommand\")"
             )
         )
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    val tts = remember {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                engine?.language = Locale("bn", "BD")
+            }
+        }
+        engine
+    }
+
+    fun speakReply(text: String) {
+        isSpeaking = true
+        statusText = "অ্যাসিস্ট্যান্ট বলছে..."
+        val params = Bundle().apply {
+            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "hisab_tts")
+        }
+        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) {
+                Handler(Looper.getMainLooper()).post {
+                    isSpeaking = false
+                    statusText = "মাইক্রোফোনে চাপ দিয়ে কথা বলুন"
+                }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                Handler(Looper.getMainLooper()).post {
+                    isSpeaking = false
+                    statusText = "মাইক্রোফোনে চাপ দিয়ে কথা বলুন"
+                }
+            }
+        })
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "hisab_tts")
+    }
+
+    fun handleUtterance(rawInput: String) {
+        val raw = rawInput.trim()
+        if (raw.isEmpty()) return
+
+        if (raw.equals(sleepCommand, ignoreCase = true) || raw.contains("বন্ধ করো")) {
+            val byeMsg = "ভয়েস সেশন বন্ধ করা হচ্ছে।"
+            speakReply(byeMsg)
+            onDismiss()
+            return
+        }
+
+        val normalized = convertBnDigits(raw)
+        val nums = Regex("\\d+(\\.\\d+)?").findAll(normalized).map { it.value.toDouble() }.toList()
+        val matchedParty = knownParties.firstOrNull { normalized.contains(it, ignoreCase = true) }
+        val matchedIncomeSrc = knownIncomeSources.firstOrNull { normalized.contains(it, ignoreCase = true) }
+        val matchedExpenseCat = knownExpenseCategories.firstOrNull { normalized.contains(it, ignoreCase = true) }
+
+        val updated = chatMessages.toMutableList()
+        updated.add("আপনি: $raw")
+
+        val hasIncomeKeyword = normalized.contains("আয়") || normalized.contains("ইনকাম") ||
+            normalized.contains("পেয়েছি") || normalized.contains("লাভ") || matchedIncomeSrc != null
+        val hasTxKeyword = matchedParty != null || normalized.contains("বাকি") || normalized.contains("জমা")
+
+        val replyText: String
+        if (nums.isEmpty()) {
+            replyText = "কত টাকা হয়েছে তা স্পষ্ট করে বলুন।"
+        } else if (hasIncomeKeyword && !hasTxKeyword) {
+            val amount = nums[0]
+            val src = matchedIncomeSrc ?: knownIncomeSources.firstOrNull() ?: "অন্যান্য"
+            onApplyIncome(src, amount, raw)
+            replyText = "আয় হিসেবে সংরক্ষিত হয়েছে: উৎস $src, পরিমাণ ${amount.toInt()} টাকা।"
+        } else if (!hasTxKeyword && (normalized.contains("খরচ") || normalized.contains("ব্যয়") || matchedExpenseCat != null)) {
+            val amount = nums[0]
+            val cat = matchedExpenseCat ?: knownExpenseCategories.firstOrNull() ?: "খাবার"
+            onApplyExpense(cat, amount, raw)
+            replyText = "ব্যয় হিসেবে সংরক্ষিত হয়েছে: খাত $cat, পরিমাণ ${amount.toInt()} টাকা।"
+        } else if (matchedParty == null) {
+            replyText = "কোন দোকান বা ব্যক্তির কথা বলছেন? নামটি স্পষ্ট করে বলুন।"
+        } else {
+            val total = nums[0]
+            val paid = if (
+                nums.size > 1 &&
+                (normalized.contains("জমা") || normalized.contains("দিয়েছি") || normalized.contains("দিলাম") || normalized.contains("পেয়েছি"))
+            ) {
+                nums[1]
+            } else if (normalized.contains("বাকি")) {
+                0.0
+            } else if (nums.size > 1) {
+                nums[1]
+            } else {
+                0.0
+            }
+            val due = (total - paid).coerceAtLeast(0.0)
+            onApplyVoiceTransaction(matchedParty, total, paid)
+            replyText = "তারিখ ${formatDateBn(System.currentTimeMillis())} — $matchedParty: মোট ${total.toInt()} টাকা, জমা ${paid.toInt()} টাকা এবং আজকের বাকি ${due.toInt()} টাকা সংরক্ষণ করা হয়েছে।"
+        }
+
+        updated.add("অ্যাসিস্ট্যান্ট: $replyText")
+        chatMessages = updated
+        spokenInput = ""
+        speakReply(replyText)
+    }
+
+    val speechRecognizer = remember {
+        if (SpeechRecognizer.isRecognitionAvailable(context)) {
+            SpeechRecognizer.createSpeechRecognizer(context)
+        } else null
+    }
+
+    fun startListening() {
+        if (speechRecognizer == null) {
+            statusText = "এই ডিভাইসে SpeechRecognizer সাপোর্ট নেই"
+            return
+        }
+        tts?.stop()
+        isSpeaking = false
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        }
+
+        speechRecognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                isListening = true
+                statusText = "শুনছি... কথা বলুন"
+            }
+
+            override fun onBeginningOfSpeech() {
+                statusText = "কথা রেকর্ড হচ্ছে..."
+            }
+
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+
+            override fun onEndOfSpeech() {
+                isListening = false
+                statusText = "কথা থেমেছে, প্রসেস হচ্ছে..."
+            }
+
+            override fun onError(error: Int) {
+                isListening = false
+                val errMsg = "দুঃখিত, কথা স্পষ্ট বুঝিনি। আবার বলবেন কি?"
+                statusText = errMsg
+                chatMessages = chatMessages + "অ্যাসিস্ট্যান্ট: $errMsg"
+                speakReply(errMsg)
+            }
+
+            override fun onResults(results: Bundle?) {
+                isListening = false
+                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val finalText = matches?.firstOrNull().orEmpty()
+                if (finalText.isNotBlank()) {
+                    handleUtterance(finalText)
+                } else {
+                    val retry = "কিছু শোনা যায়নি, আবার বলুন।"
+                    statusText = retry
+                    speakReply(retry)
+                }
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    .orEmpty()
+                if (partial.isNotBlank()) {
+                    spokenInput = partial
+                }
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+
+        speechRecognizer.startListening(intent)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            speechRecognizer?.stopListening()
+            speechRecognizer?.destroy()
+            tts?.stop()
+            tts?.shutdown()
+        }
+    }
+
+    Dialog(onDismissRequest = {
+        speechRecognizer?.stopListening()
+        tts?.stop()
+        onDismiss()
+    }) {
         Card(
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier.fillMaxWidth().padding(12.dp)
@@ -1069,13 +1288,33 @@ fun VoiceSessionDialog(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("ভয়েস সেশন (চ্যাট ভিউ)", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("ভয়েস সেশন (চ্যাট ভিউ)", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    IconButton(onClick = {
+                        speechRecognizer?.stopListening()
+                        tts?.stop()
+                        onDismiss()
+                    }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
 
-                Column(
-                    modifier = Modifier.heightIn(max = 220.dp),
+                Text(
+                    text = statusText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                )
+
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 220.dp).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    chatMessages.forEach { msg ->
+                    items(chatMessages) { msg ->
                         Surface(
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             shape = RoundedCornerShape(10.dp),
@@ -1089,48 +1328,37 @@ fun VoiceSessionDialog(
                 OutlinedTextField(
                     value = spokenInput,
                     onValueChange = { spokenInput = it },
-                    label = { Text("কথা বা টেক্সট লিখুন (যেমন: রাব্বি স্টোরে ৪০০ খরচ ১৭০ জমা)") },
+                    label = { Text("কথা বা টেক্সট লিখুন") },
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FloatingActionButton(
                         onClick = {
-                            val raw = spokenInput.trim()
-                            if (raw.isEmpty()) return@Button
-                            if (raw.equals(sleepCommand, ignoreCase = true) || raw.contains("বন্ধ করো")) {
-                                onDismiss()
-                                return@Button
-                            }
-
-                            val normalized = convertBnDigits(raw)
-                            val nums = Regex("\\d+(\\.\\d+)?").findAll(normalized).map { it.value.toDouble() }.toList()
-                            val matchedParty = knownParties.firstOrNull { normalized.contains(it, ignoreCase = true) }
-
-                            val updated = chatMessages.toMutableList()
-                            updated.add("আপনি: $raw")
-
-                            if (matchedParty == null) {
-                                updated.add("অ্যাসিস্ট্যান্ট: কোন দোকান বা ব্যক্তির কথা বলছেন? নামটি স্পষ্ট করে বলুন।")
-                            } else if (nums.isEmpty()) {
-                                updated.add("অ্যাসিস্ট্যান্ট: $matchedParty-এ কত টাকা খরচ বা লেনদেন হয়েছে?")
+                            if (isListening) {
+                                speechRecognizer?.stopListening()
+                                isListening = false
                             } else {
-                                val total = nums[0]
-                                val paid = if (nums.size > 1) nums[1] else 0.0
-                                val due = (total - paid).coerceAtLeast(0.0)
-                                onApplyVoiceTransaction(matchedParty, total, paid)
-                                updated.add(
-                                    "অ্যাসিস্ট্যান্ট: তারিখ ${formatDateBn(System.currentTimeMillis())} — $matchedParty: মোট ${total.toInt()}৳, জমা ${paid.toInt()}৳, বাকি ${due.toInt()}৳ সংরক্ষণ করা হয়েছে।"
-                                )
+                                startListening()
                             }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (isListening) Icons.Default.Stop else Icons.Default.Mic,
+                            contentDescription = "Mic"
+                        )
+                    }
 
-                            chatMessages = updated
-                            spokenInput = ""
-                        },
+                    Button(
+                        onClick = { handleUtterance(spokenInput) },
                         modifier = Modifier.weight(1f)
-                    ) { Text("প্রসেস করুন") }
-
-                    TextButton(onClick = onDismiss) { Text("বন্ধ") }
+                    ) {
+                        Text("পাঠান / সেভ করুন")
+                    }
                 }
             }
         }
