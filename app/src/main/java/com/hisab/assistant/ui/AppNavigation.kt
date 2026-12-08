@@ -144,32 +144,38 @@ private enum class VoiceCategory(val banglaLabel: String) {
     UNKNOWN("অনির্ধারিত")
 }
 
+private enum class TransactionType {
+    EXPENSE_PURCHASE,    // দোকানে বাকি কেনাকাটা
+    EXPENSE_DEPOSIT,     // দোকানে টাকা জমা
+    LOAN_TOOK,           // কারো কাছ থেকে ঋণ/হাওলাত নেওয়া
+    LOAN_GAVE,           // কাউকে ঋণ/হাওলাত দেওয়া (আমি পাবো)
+    LOAN_REPAID_BY_ME,   // আমার নেওয়া ঋণ পরিশোধ
+    LOAN_REPAID_TO_ME    // আমাকে দেওয়া ঋণ পরিশোধ
+}
+
 private data class VoiceDraft(
     val category: VoiceCategory,
+    val transactionType: TransactionType,
     val partyOrSourceName: String,
-    val primaryAmount: Double,
-    val depositAmount: Double,
-    val settlementAmount: Double,
+    val amount: Double,
     val isMissingParty: Boolean,
-    val summaryForConfirmation: String,
-    val finalAddedMessage: String
+    val summaryForUser: String,
+    val finalSuccessMessage: String
 )
 
 private enum class VoiceStage {
-    IDLE,
+    OFF,
     LISTENING_COMMAND,
     CONFIRM_ADD_PARTY,
-    CONFIRM_ENTRY,
-    DONE_MESSAGE
+    CONFIRM_ENTRY
 }
 
 private data class EntryDetailItem(
     val id: Int,
     val date: String,
-    val primaryAmount: Double,
-    val depositAmount: Double = 0.0,
-    val settlementAmount: Double = 0.0,
-    val resultingBalance: Double,
+    val typeLabel: String,
+    val amount: Double,
+    val resultingPartyTotal: Double,
     val note: String = ""
 )
 
@@ -177,7 +183,7 @@ private data class GroupedEntry(
     val keyName: String,
     val categoryLabel: String,
     val latestDate: String,
-    val latestStatusText: String,
+    val latestShortStatus: String,
     val latestNumericValue: Double,
     val isPositive: Boolean,
     val entries: List<EntryDetailItem>
@@ -204,31 +210,61 @@ private fun normalizeBanglaDigits(input: String): String {
     return input.map { map[it] ?: it }.joinToString("")
 }
 
-private fun detectVoiceCategory(text: String): VoiceCategory {
-    return when {
-        text.contains("বাকি") || text.contains("দোকান") -> VoiceCategory.SHOP_DUE
-        text.contains("ঋণ") || text.contains("পাবে") -> VoiceCategory.LOAN
-        text.contains("পাবো") -> VoiceCategory.RECEIVABLE
-        text.contains("আয়") || text.contains("বিক্রয়") || text.contains("বেতন") || text.contains("কমিশন") -> VoiceCategory.INCOME
-        text.contains("ব্যয়") || text.contains("খরচ") || text.contains("পরিশোধ") -> VoiceCategory.EXPENSE
-        else -> VoiceCategory.UNKNOWN
+private fun detectTransactionTypeAndCategory(normalized: String): Pair<TransactionType, VoiceCategory> {
+    if (normalized.contains("দোকান") || normalized.contains("স্টোর") || normalized.contains("বাজার") || normalized.contains("দোকানে")) {
+        if (normalized.contains("জমা") || normalized.contains("পরিশোধ করলাম দোকান")) {
+            return Pair(TransactionType.EXPENSE_DEPOSIT, VoiceCategory.SHOP_DUE)
+        }
+        return Pair(TransactionType.EXPENSE_PURCHASE, VoiceCategory.SHOP_DUE)
     }
+
+    if (
+        normalized.contains("হাওলাত নিয়েছি") || normalized.contains("হাওলাত নিলাম") ||
+        normalized.contains("ধার নিয়েছি") || normalized.contains("ধার নিলাম") ||
+        normalized.contains("ঋণ নিয়েছি") || normalized.contains("ঋণ নিলাম")
+    ) {
+        return Pair(TransactionType.LOAN_TOOK, VoiceCategory.LOAN)
+    }
+
+    if (normalized.contains("পরিশোধ করলাম") || normalized.contains("পরিশোধ করেছি") || normalized.contains("দিয়ে দিলাম ঋণ")) {
+        if (normalized.contains("নিয়েছিলাম") || normalized.contains("দেনা") || normalized.contains("ঋণ")) {
+            return Pair(TransactionType.LOAN_REPAID_BY_ME, VoiceCategory.LOAN)
+        }
+    }
+
+    if (
+        normalized.contains("পাবো") || normalized.contains("পাবে") ||
+        normalized.contains("হাওলাত নিল") || normalized.contains("হাওলাত নিলো") ||
+        normalized.contains("ধার নিল") || normalized.contains("ধার নিলো") ||
+        normalized.contains("ঋণ নিল") || normalized.contains("ঋণ নিলো")
+    ) {
+        return Pair(TransactionType.LOAN_GAVE, VoiceCategory.RECEIVABLE)
+    }
+
+    if (
+        normalized.contains("পরিশোধ করল") || normalized.contains("পরিশোধ করলো") ||
+        normalized.contains("পরিশোধ করেছে") || normalized.contains("পরিশোধ করে দিয়েছে") ||
+        normalized.contains("দিয়ে দিল")
+    ) {
+        return Pair(TransactionType.LOAN_REPAID_TO_ME, VoiceCategory.RECEIVABLE)
+    }
+
+    if (normalized.contains("আয়") || normalized.contains("পেয়েছি") || normalized.contains("বেতন")) {
+        return Pair(TransactionType.EXPENSE_PURCHASE, VoiceCategory.INCOME)
+    }
+    if (normalized.contains("ব্যয়") || normalized.contains("খরচ") || normalized.contains("কিনেছি")) {
+        return Pair(TransactionType.EXPENSE_PURCHASE, VoiceCategory.EXPENSE)
+    }
+
+    return Pair(TransactionType.EXPENSE_PURCHASE, VoiceCategory.UNKNOWN)
 }
 
-private fun extractLabeledAmount(normalized: String, keywords: List<String>): Double {
-    for (kw in keywords) {
-        val afterRegex = Regex("""$kw\s*(?:টাকা|tk)?\s*[:\-]?\s*(\d+(?:\.\d+)?)""")
-        val beforeRegex = Regex("""(\d+(?:\.\d+)?)\s*(?:টাকা|tk)?\s*$kw""")
-        afterRegex.find(normalized)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { return it }
-        beforeRegex.find(normalized)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { return it }
-    }
-    return 0.0
+private fun extractFirstNumber(normalized: String): Double {
+    val match = Regex("""\d+(?:\.\d+)?""").find(normalized)
+    return match?.value?.toDoubleOrNull() ?: 0.0
 }
 
-private fun matchKnownName(
-    normalized: String,
-    candidates: List<String>
-): String? {
+private fun matchKnownName(normalized: String, candidates: List<String>): String? {
     val sorted = candidates.sortedByDescending { it.length }
     for (name in sorted) {
         val cleanName = name.lowercase(Locale.getDefault()).trim()
@@ -244,7 +280,7 @@ private fun extractCandidateName(normalized: String): String {
         .replace(Regex("""\d+(?:\.\d+)?"""), " ")
         .replace(
             Regex(
-                """\b(টাকা|আয়|ব্যয়|খরচ|বাকি|দোকান|দোকানে|ঋণ|পাবো|পাবে|জমা|পরিশোধ|দিয়েছি|দিলাম|নিয়েছি|নিলাম|হিসেবে|নামে|যুক্ত|করুন|করো|হলো|হয়েছে|আজ|আজকে|তারিখ|এবং|আর|ও)\b"""
+                """\b(টাকা|আয়|ব্যয়|খরচ|বাকি|দোকান|দোকানে|ঋণ|হাওলাত|ধার|পাবো|পাবে|জমা|পরিশোধ|দিয়েছি|দিলাম|নিয়েছি|নিলাম|নিয়েছে|নিল|নিলো|নিচ্ছে|জমা|দোকানদার|কাছে|কাছ|আমার|আমাকে|করে|দিয়ে|দিয়ে|হিসাব)\b"""
             ),
             " "
         )
@@ -254,7 +290,7 @@ private fun extractCandidateName(normalized: String): String {
 
     if (stripped.isBlank()) return ""
     val tokens = stripped.split(" ").filter { it.length >= 2 }
-    return if (tokens.isEmpty()) "" else tokens.take(3).joinToString(" ")
+    return if (tokens.isEmpty()) "" else tokens.take(2).joinToString(" ")
 }
 
 private fun buildVoiceDraft(
@@ -267,29 +303,8 @@ private fun buildVoiceDraft(
     currentBalanceProvider: (VoiceCategory, String) -> Double
 ): VoiceDraft {
     val normalized = normalizeBanglaDigits(rawSpokenText).lowercase(Locale.getDefault()).trim()
-    val category = detectVoiceCategory(normalized)
-
-    val allNumbers = Regex("""\d+(?:\.\d+)?""").findAll(normalized)
-        .mapNotNull { it.value.toDoubleOrNull() }
-        .toList()
-
-    val depositAmount = extractLabeledAmount(normalized, listOf("জমা", "জমাদিয়েছি", "জমাদিলাম"))
-    val settlementAmount = extractLabeledAmount(normalized, listOf("পরিশোধ", "পরিশোধকরেছি", "পরিশোধদিলাম"))
-
-    var primaryAmount = when (category) {
-        VoiceCategory.SHOP_DUE -> extractLabeledAmount(normalized, listOf("বাকি", "খরচ", "বিল"))
-        VoiceCategory.LOAN -> extractLabeledAmount(normalized, listOf("ঋণ", "পাবে"))
-        VoiceCategory.RECEIVABLE -> extractLabeledAmount(normalized, listOf("পাবো"))
-        VoiceCategory.INCOME -> extractLabeledAmount(normalized, listOf("আয়", "বিক্রয়", "বেতন", "কমিশন"))
-        VoiceCategory.EXPENSE -> extractLabeledAmount(normalized, listOf("ব্যয়", "খরচ", "পরিশোধ"))
-        VoiceCategory.UNKNOWN -> 0.0
-    }
-
-    if (primaryAmount <= 0.0) {
-        primaryAmount = allNumbers.firstOrNull { it != depositAmount && it != settlementAmount }
-            ?: allNumbers.firstOrNull()
-            ?: 0.0
-    }
+    val (transType, category) = detectTransactionTypeAndCategory(normalized)
+    val amount = extractFirstNumber(normalized)
 
     val knownPool = when (category) {
         VoiceCategory.INCOME -> incomeSources
@@ -305,45 +320,64 @@ private fun buildVoiceDraft(
         when (category) {
             VoiceCategory.INCOME -> "সাধারণ আয়"
             VoiceCategory.EXPENSE -> "সাধারণ খরচ"
-            VoiceCategory.SHOP_DUE -> "নতুন দোকান"
-            VoiceCategory.LOAN -> "নতুন ঋণদাতা"
-            VoiceCategory.RECEIVABLE -> "নতুন ব্যক্তি"
-            VoiceCategory.UNKNOWN -> "সাধারণ হিসাব"
+            VoiceCategory.SHOP_DUE -> "অজ্ঞাত দোকান"
+            VoiceCategory.LOAN -> "অজ্ঞাত ঋণদাতা"
+            VoiceCategory.RECEIVABLE -> "অজ্ঞাত ব্যক্তি"
+            VoiceCategory.UNKNOWN -> "সাধারণ লেনদেন"
         }
     }
 
-    val isMissingParty = matchedKnown == null && extractedName.isNotBlank()
-    val prevBalance = if (!isMissingParty) currentBalanceProvider(category, extractedName) else 0.0
+    val isMissingParty = matchedKnown == null &&
+        extractedName.isNotBlank() &&
+        category != VoiceCategory.INCOME &&
+        category != VoiceCategory.EXPENSE
 
-    val projectedBalance = when (category) {
-        VoiceCategory.SHOP_DUE -> (prevBalance + primaryAmount - depositAmount - settlementAmount).coerceAtLeast(0.0)
-        VoiceCategory.LOAN -> (prevBalance + primaryAmount - settlementAmount).coerceAtLeast(0.0)
-        VoiceCategory.RECEIVABLE -> (prevBalance + primaryAmount - settlementAmount).coerceAtLeast(0.0)
-        VoiceCategory.INCOME -> prevBalance + primaryAmount
-        VoiceCategory.EXPENSE -> prevBalance + primaryAmount
-        VoiceCategory.UNKNOWN -> primaryAmount
+    val prevBalance = currentBalanceProvider(category, extractedName)
+
+    val newBalance = when (transType) {
+        TransactionType.EXPENSE_PURCHASE -> prevBalance + amount
+        TransactionType.EXPENSE_DEPOSIT -> (prevBalance - amount).coerceAtLeast(0.0)
+        TransactionType.LOAN_TOOK -> prevBalance + amount
+        TransactionType.LOAN_GAVE -> prevBalance + amount
+        TransactionType.LOAN_REPAID_BY_ME -> (prevBalance - amount).coerceAtLeast(0.0)
+        TransactionType.LOAN_REPAID_TO_ME -> (prevBalance - amount).coerceAtLeast(0.0)
     }
 
-    val detailsParts = buildList {
-        add("ধরন ${category.banglaLabel}")
-        add("নাম $extractedName")
-        if (primaryAmount > 0.0) add("পরিমাণ ${primaryAmount.toInt()} টাকা")
-        if (depositAmount > 0.0) add("জমা ${depositAmount.toInt()} টাকা")
-        if (settlementAmount > 0.0) add("পরিশোধ ${settlementAmount.toInt()} টাকা")
-    }.joinToString(", ")
+    val summaryText = when (transType) {
+        TransactionType.EXPENSE_PURCHASE -> {
+            if (category == VoiceCategory.SHOP_DUE) {
+                "$extractedName-এ ${formatTk(amount)} বাকি। পূর্বের বাকি সহ মোট বাকি ${formatTk(newBalance)}। সেভ করব?"
+            } else {
+                "$extractedName খাতে ${formatTk(amount)} ব্যয়। সেভ করব?"
+            }
+        }
+        TransactionType.EXPENSE_DEPOSIT -> {
+            "$extractedName-এ ${formatTk(amount)} জমা দিয়েছেন। অবশিষ্ট বাকি ${formatTk(newBalance)}। সেভ করব?"
+        }
+        TransactionType.LOAN_TOOK -> {
+            "$extractedName-এর কাছে ${formatTk(amount)} ঋণ/হাওলাত নিলেন। মোট দেনা ${formatTk(newBalance)}। সেভ করব?"
+        }
+        TransactionType.LOAN_GAVE -> {
+            "$extractedName-কে ${formatTk(amount)} হাওলাত/ধার দিলেন। মোট পাওনা ${formatTk(newBalance)}। সেভ করব?"
+        }
+        TransactionType.LOAN_REPAID_BY_ME -> {
+            "$extractedName-কে ${formatTk(amount)} ঋণ পরিশোধ করলেন। বর্তমান দেনা ${formatTk(newBalance)}। সেভ করব?"
+        }
+        TransactionType.LOAN_REPAID_TO_ME -> {
+            "$extractedName আপনাকে ${formatTk(amount)} পরিশোধ করল। বর্তমান পাওনা ${formatTk(newBalance)}। সেভ করব?"
+        }
+    }
 
-    val confirmPrompt = "$detailsParts। এন্ট্রিটি কি যুক্ত করব?"
-    val addedMsg = "$detailsParts যুক্ত হয়েছে। বর্তমান হিসাব ${projectedBalance.toInt()} টাকা।"
+    val successMsg = "হিসাব সেভ হয়ে গেছে।"
 
     return VoiceDraft(
         category = category,
+        transactionType = transType,
         partyOrSourceName = extractedName,
-        primaryAmount = primaryAmount,
-        depositAmount = depositAmount,
-        settlementAmount = settlementAmount,
+        amount = amount,
         isMissingParty = isMissingParty,
-        summaryForConfirmation = confirmPrompt,
-        finalAddedMessage = addedMsg
+        summaryForUser = summaryText,
+        finalSuccessMessage = successMsg
     )
 }
 
@@ -382,7 +416,6 @@ fun HisabAppRoot() {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    // প্রোফাইল তথ্য
     var fullName by remember { mutableStateOf("ব্যবহারকারী") }
     var username by remember { mutableStateOf("hisab_user") }
     var phoneNumber by remember { mutableStateOf("") }
@@ -395,28 +428,14 @@ fun HisabAppRoot() {
             File(context.filesDir, "user_profile_photo.jpg").takeIf { it.exists() }?.absolutePath
         )
     }
-    val profileBitmap = remember(profilePhotoPath) {
-        loadProfilePhoto(profilePhotoPath)
-    }
+    val profileBitmap = remember(profilePhotoPath) { loadProfilePhoto(profilePhotoPath) }
 
-    // সেটিংস উৎস ও নামের লিস্ট
-    val incomeSources = remember {
-        mutableStateListOf("বিক্রয়", "বেতন", "কমিশন", "ভাড়া")
-    }
-    val expenseSources = remember {
-        mutableStateListOf("খাবার", "যাতায়াত", "দোকান ভাড়া", "বিদ্যুৎ বিল")
-    }
-    val shopNames = remember {
-        mutableStateListOf("রাব্বি স্টোর", "বিসমিল্লাহ স্টোর", "মদিনা ট্রেডার্স")
-    }
-    val loanLenders = remember {
-        mutableStateListOf("করিম সাহেব", "রহিম ভাই")
-    }
-    val receivablePersons = remember {
-        mutableStateListOf("সুমন", "জাহিদ")
-    }
+    val incomeSources = remember { mutableStateListOf("বিক্রয়", "বেতন", "কমিশন", "ভাড়া") }
+    val expenseSources = remember { mutableStateListOf("খাবার", "যাতায়াত", "দোকান ভাড়া", "বিদ্যুৎ বিল") }
+    val shopNames = remember { mutableStateListOf("রাব্বি স্টোর", "বিসমিল্লাহ স্টোর", "মদিনা ট্রেডার্স") }
+    val loanLenders = remember { mutableStateListOf("করিম সাহেব", "রহিম ভাই") }
+    val receivablePersons = remember { mutableStateListOf("সুমন", "জাহিদ", "ফাহিম") }
 
-    // গ্রুপিং করা এন্ট্রি ম্যাপসমূহ (একই নামে একটি লিস্ট, ভেতরে আলাদা এন্ট্রি লিস্ট)
     val incomeGroups = remember { mutableStateListOf<GroupedEntry>() }
     val expenseGroups = remember { mutableStateListOf<GroupedEntry>() }
     val shopDueGroups = remember { mutableStateListOf<GroupedEntry>() }
@@ -426,21 +445,16 @@ fun HisabAppRoot() {
     var selectedDetailGroup by remember { mutableStateOf<GroupedEntry?>(null) }
     var nextEntryId by remember { mutableIntStateOf(1) }
 
-    // হোমপেজ সামারি হিসাব
     var totalIncome by remember { mutableStateOf(0.0) }
     var totalExpense by remember { mutableStateOf(0.0) }
     var totalShopDue by remember { mutableStateOf(0.0) }
     var totalLoanDue by remember { mutableStateOf(0.0) }
     var totalReceivable by remember { mutableStateOf(0.0) }
 
-    // ভয়েস অ্যাসিস্ট্যান্ট বক্স ও স্টেট
-    var showVoiceBox by remember { mutableStateOf(false) }
-    var voiceStage by remember { mutableStateOf(VoiceStage.IDLE) }
+    var voiceStage by remember { mutableStateOf(VoiceStage.OFF) }
     var heardTranscript by remember { mutableStateOf("") }
     var pendingDraft by remember { mutableStateOf<VoiceDraft?>(null) }
-    var voiceStatusMessage by remember {
-        mutableStateOf("মাইক্রোফোন বাটন চাপুন এবং আয়, ব্যয়, বাকি, ঋণ বা আমি পাবো-র হিসাব বলুন।")
-    }
+    var voiceStatusMessage by remember { mutableStateOf("হিসাব এসিস্ট্যান্ট প্রস্তুত।") }
 
     var ttsReady by remember { mutableStateOf(false) }
     val tts = remember {
@@ -470,17 +484,134 @@ fun HisabAppRoot() {
         }
     }
 
-    fun getCurrentBalance(category: VoiceCategory, name: String): Double {
-        if (name.isBlank()) return 0.0
-        val list = when (category) {
-            VoiceCategory.INCOME -> incomeGroups
-            VoiceCategory.EXPENSE -> expenseGroups
-            VoiceCategory.SHOP_DUE -> shopDueGroups
-            VoiceCategory.LOAN -> loanGroups
-            VoiceCategory.RECEIVABLE -> receivableGroups
-            VoiceCategory.UNKNOWN -> return 0.0
+    fun updateTotalsAndGroups(
+        category: VoiceCategory,
+        transType: TransactionType,
+        partyName: String,
+        amount: Double,
+        date: String = currentDateFormatted(),
+        note: String = ""
+    ) {
+        val cleanName = partyName.trim().ifBlank { "অজ্ঞাত পক্ষ" }
+        when (category) {
+            VoiceCategory.INCOME -> {
+                totalIncome += amount
+                val idx = incomeGroups.indexOfFirst { it.keyName.equals(cleanName, ignoreCase = true) }
+                val newTotal = if (idx >= 0) incomeGroups[idx].latestNumericValue + amount else amount
+                val detail = EntryDetailItem(nextEntryId++, date, "আয়", amount, newTotal, note)
+                if (idx >= 0) {
+                    incomeGroups[idx] = incomeGroups[idx].copy(
+                        latestDate = date,
+                        latestShortStatus = "মোট আয়: ${formatTk(newTotal)}",
+                        latestNumericValue = newTotal,
+                        entries = listOf(detail) + incomeGroups[idx].entries
+                    )
+                } else {
+                    incomeGroups.add(
+                        0,
+                        GroupedEntry(cleanName, "আয়", date, "মোট আয়: ${formatTk(newTotal)}", newTotal, true, listOf(detail))
+                    )
+                }
+            }
+            VoiceCategory.EXPENSE -> {
+                totalExpense += amount
+                val idx = expenseGroups.indexOfFirst { it.keyName.equals(cleanName, ignoreCase = true) }
+                val newTotal = if (idx >= 0) expenseGroups[idx].latestNumericValue + amount else amount
+                val detail = EntryDetailItem(nextEntryId++, date, "ব্যয়", amount, newTotal, note)
+                if (idx >= 0) {
+                    expenseGroups[idx] = expenseGroups[idx].copy(
+                        latestDate = date,
+                        latestShortStatus = "মোট ব্যয়: ${formatTk(newTotal)}",
+                        latestNumericValue = newTotal,
+                        entries = listOf(detail) + expenseGroups[idx].entries
+                    )
+                } else {
+                    expenseGroups.add(
+                        0,
+                        GroupedEntry(cleanName, "ব্যয়", date, "মোট ব্যয়: ${formatTk(newTotal)}", newTotal, false, listOf(detail))
+                    )
+                }
+            }
+            VoiceCategory.SHOP_DUE -> {
+                val idx = shopDueGroups.indexOfFirst { it.keyName.equals(cleanName, ignoreCase = true) }
+                val currentDue = if (idx >= 0) shopDueGroups[idx].latestNumericValue else 0.0
+                val newDue = if (transType == TransactionType.EXPENSE_PURCHASE) {
+                    currentDue + amount
+                } else {
+                    (currentDue - amount).coerceAtLeast(0.0)
+                }
+                totalShopDue = (totalShopDue + (newDue - currentDue)).coerceAtLeast(0.0)
+                val typeLabel = if (transType == TransactionType.EXPENSE_PURCHASE) "নতুন বাকি" else "জমা"
+                val detail = EntryDetailItem(nextEntryId++, date, typeLabel, amount, newDue, note)
+                val statusText = if (newDue > 0.0) "মোট বাকি: ${formatTk(newDue)}" else "হিসাব শোধ (ব্যালেন্স ০)"
+                if (idx >= 0) {
+                    shopDueGroups[idx] = shopDueGroups[idx].copy(
+                        latestDate = date,
+                        latestShortStatus = statusText,
+                        latestNumericValue = newDue,
+                        entries = listOf(detail) + shopDueGroups[idx].entries
+                    )
+                } else {
+                    shopDueGroups.add(
+                        0,
+                        GroupedEntry(cleanName, "দোকানের বাকি", date, statusText, newDue, false, listOf(detail))
+                    )
+                }
+            }
+            VoiceCategory.LOAN -> {
+                val idx = loanGroups.indexOfFirst { it.keyName.equals(cleanName, ignoreCase = true) }
+                val currentLoan = if (idx >= 0) loanGroups[idx].latestNumericValue else 0.0
+                val newLoan = if (transType == TransactionType.LOAN_TOOK) {
+                    currentLoan + amount
+                } else {
+                    (currentLoan - amount).coerceAtLeast(0.0)
+                }
+                totalLoanDue = (totalLoanDue + (newLoan - currentLoan)).coerceAtLeast(0.0)
+                val typeLabel = if (transType == TransactionType.LOAN_TOOK) "ঋণ নিলেন" else "ঋণ পরিশোধ"
+                val detail = EntryDetailItem(nextEntryId++, date, typeLabel, amount, newLoan, note)
+                val statusText = if (newLoan > 0.0) "মোট ঋণ: ${formatTk(newLoan)}" else "ঋণ শোধ (ব্যালেন্স ০)"
+                if (idx >= 0) {
+                    loanGroups[idx] = loanGroups[idx].copy(
+                        latestDate = date,
+                        latestShortStatus = statusText,
+                        latestNumericValue = newLoan,
+                        entries = listOf(detail) + loanGroups[idx].entries
+                    )
+                } else {
+                    loanGroups.add(
+                        0,
+                        GroupedEntry(cleanName, "ঋণ", date, statusText, newLoan, false, listOf(detail))
+                    )
+                }
+            }
+            VoiceCategory.RECEIVABLE -> {
+                val idx = receivableGroups.indexOfFirst { it.keyName.equals(cleanName, ignoreCase = true) }
+                val currentRec = if (idx >= 0) receivableGroups[idx].latestNumericValue else 0.0
+                val newRec = if (transType == TransactionType.LOAN_REPAID_TO_ME) {
+                    (currentRec - amount).coerceAtLeast(0.0)
+                } else {
+                    currentRec + amount
+                }
+                totalReceivable = (totalReceivable + (newRec - currentRec)).coerceAtLeast(0.0)
+                val typeLabel = if (transType == TransactionType.LOAN_GAVE) "পাওনা যোগ" else "পাওনা আদায়"
+                val detail = EntryDetailItem(nextEntryId++, date, typeLabel, amount, newRec, note)
+                val statusText = if (newRec > 0.0) "মোট পাওনা: ${formatTk(newRec)}" else "পাওনা শোধ (ব্যালেন্স ০)"
+                if (idx >= 0) {
+                    receivableGroups[idx] = receivableGroups[idx].copy(
+                        latestDate = date,
+                        latestShortStatus = statusText,
+                        latestNumericValue = newRec,
+                        entries = listOf(detail) + receivableGroups[idx].entries
+                    )
+                } else {
+                    receivableGroups.add(
+                        0,
+                        GroupedEntry(cleanName, "আমি পাবো", date, statusText, newRec, true, listOf(detail))
+                    )
+                }
+            }
+            VoiceCategory.UNKNOWN -> Unit
         }
-        return list.firstOrNull { it.keyName.equals(name, ignoreCase = true) }?.latestNumericValue ?: 0.0
     }
 
     fun ensurePartyOrSourceExists(category: VoiceCategory, name: String) {
@@ -496,343 +627,28 @@ fun HisabAppRoot() {
         }
     }
 
-    fun recordIncome(source: String, amount: Double, date: String = currentDateFormatted(), note: String = "") {
-        val cleanSource = source.trim().ifBlank { "সাধারণ আয়" }
-        ensurePartyOrSourceExists(VoiceCategory.INCOME, cleanSource)
-        totalIncome += amount
-
-        val existingIdx = incomeGroups.indexOfFirst { it.keyName.equals(cleanSource, ignoreCase = true) }
-        val newTotalForSource = if (existingIdx >= 0) incomeGroups[existingIdx].latestNumericValue + amount else amount
-        val detail = EntryDetailItem(
-            id = nextEntryId++,
-            date = date,
-            primaryAmount = amount,
-            resultingBalance = newTotalForSource,
-            note = note.ifBlank { "আয় যুক্ত" }
-        )
-
-        if (existingIdx >= 0) {
-            val currentGroup = incomeGroups[existingIdx]
-            incomeGroups[existingIdx] = currentGroup.copy(
-                latestDate = date,
-                latestStatusText = "মোট আয়: ${formatTk(newTotalForSource)}",
-                latestNumericValue = newTotalForSource,
-                isPositive = true,
-                entries = listOf(detail) + currentGroup.entries
-            )
-        } else {
-            incomeGroups.add(
-                0,
-                GroupedEntry(
-                    keyName = cleanSource,
-                    categoryLabel = "আয়",
-                    latestDate = date,
-                    latestStatusText = "মোট আয়: ${formatTk(newTotalForSource)}",
-                    latestNumericValue = newTotalForSource,
-                    isPositive = true,
-                    entries = listOf(detail)
-                )
-            )
+    fun getCurrentBalance(category: VoiceCategory, name: String): Double {
+        if (name.isBlank()) return 0.0
+        val list = when (category) {
+            VoiceCategory.INCOME -> incomeGroups
+            VoiceCategory.EXPENSE -> expenseGroups
+            VoiceCategory.SHOP_DUE -> shopDueGroups
+            VoiceCategory.LOAN -> loanGroups
+            VoiceCategory.RECEIVABLE -> receivableGroups
+            VoiceCategory.UNKNOWN -> return 0.0
         }
-    }
-
-    fun recordExpense(source: String, amount: Double, date: String = currentDateFormatted(), note: String = "") {
-        val cleanSource = source.trim().ifBlank { "সাধারণ খরচ" }
-        ensurePartyOrSourceExists(VoiceCategory.EXPENSE, cleanSource)
-        totalExpense += amount
-
-        val existingIdx = expenseGroups.indexOfFirst { it.keyName.equals(cleanSource, ignoreCase = true) }
-        val newTotalForSource = if (existingIdx >= 0) expenseGroups[existingIdx].latestNumericValue + amount else amount
-        val detail = EntryDetailItem(
-            id = nextEntryId++,
-            date = date,
-            primaryAmount = amount,
-            resultingBalance = newTotalForSource,
-            note = note.ifBlank { "ব্যয় যুক্ত" }
-        )
-
-        if (existingIdx >= 0) {
-            val currentGroup = expenseGroups[existingIdx]
-            expenseGroups[existingIdx] = currentGroup.copy(
-                latestDate = date,
-                latestStatusText = "মোট ব্যয়: ${formatTk(newTotalForSource)}",
-                latestNumericValue = newTotalForSource,
-                isPositive = false,
-                entries = listOf(detail) + currentGroup.entries
-            )
-        } else {
-            expenseGroups.add(
-                0,
-                GroupedEntry(
-                    keyName = cleanSource,
-                    categoryLabel = "ব্যয়",
-                    latestDate = date,
-                    latestStatusText = "মোট ব্যয়: ${formatTk(newTotalForSource)}",
-                    latestNumericValue = newTotalForSource,
-                    isPositive = false,
-                    entries = listOf(detail)
-                )
-            )
-        }
-    }
-
-    fun recordShopDue(
-        shopName: String,
-        date: String,
-        dueOrCost: Double,
-        deposit: Double,
-        settlement: Double = 0.0,
-        note: String = ""
-    ) {
-        val cleanShop = shopName.trim().ifBlank { "নতুন দোকান" }
-        ensurePartyOrSourceExists(VoiceCategory.SHOP_DUE, cleanShop)
-
-        val existingIdx = shopDueGroups.indexOfFirst { it.keyName.equals(cleanShop, ignoreCase = true) }
-        val prevDue = if (existingIdx >= 0) shopDueGroups[existingIdx].latestNumericValue else 0.0
-        val newDue = (prevDue + dueOrCost - deposit - settlement).coerceAtLeast(0.0)
-        val delta = newDue - prevDue
-        totalShopDue = (totalShopDue + delta).coerceAtLeast(0.0)
-
-        val statusDesc = when {
-            settlement > 0.0 -> "${formatTk(newDue)} বাকি (পরিশোধ ${formatTk(settlement)})"
-            deposit > 0.0 -> "${formatTk(newDue)} বাকি (জমা ${formatTk(deposit)})"
-            else -> "${formatTk(newDue)} বাকি"
-        }
-
-        val detail = EntryDetailItem(
-            id = nextEntryId++,
-            date = date,
-            primaryAmount = dueOrCost,
-            depositAmount = deposit,
-            settlementAmount = settlement,
-            resultingBalance = newDue,
-            note = note.ifBlank {
-                "বাকি/খরচ ${formatTk(dueOrCost)} • জমা ${formatTk(deposit)} • পরিশোধ ${formatTk(settlement)}"
-            }
-        )
-
-        if (existingIdx >= 0) {
-            val currentGroup = shopDueGroups[existingIdx]
-            shopDueGroups[existingIdx] = currentGroup.copy(
-                latestDate = date,
-                latestStatusText = statusDesc,
-                latestNumericValue = newDue,
-                isPositive = false,
-                entries = listOf(detail) + currentGroup.entries
-            )
-        } else {
-            shopDueGroups.add(
-                0,
-                GroupedEntry(
-                    keyName = cleanShop,
-                    categoryLabel = "দোকানের বাকি",
-                    latestDate = date,
-                    latestStatusText = statusDesc,
-                    latestNumericValue = newDue,
-                    isPositive = false,
-                    entries = listOf(detail)
-                )
-            )
-        }
-    }
-
-    fun recordLoanOrReceivable(
-        kind: LedgerKind,
-        personName: String,
-        date: String,
-        amount: Double,
-        settlement: Double = 0.0,
-        note: String = ""
-    ) {
-        val cleanPerson = personName.trim().ifBlank { "নতুন ব্যক্তি" }
-        val voiceCat = if (kind == LedgerKind.LOAN) VoiceCategory.LOAN else VoiceCategory.RECEIVABLE
-        ensurePartyOrSourceExists(voiceCat, cleanPerson)
-
-        val targetList = if (kind == LedgerKind.LOAN) loanGroups else receivableGroups
-        val existingIdx = targetList.indexOfFirst { it.keyName.equals(cleanPerson, ignoreCase = true) }
-        val prevVal = if (existingIdx >= 0) targetList[existingIdx].latestNumericValue else 0.0
-        val newVal = (prevVal + amount - settlement).coerceAtLeast(0.0)
-        val delta = newVal - prevVal
-
-        if (kind == LedgerKind.LOAN) {
-            totalLoanDue = (totalLoanDue + delta).coerceAtLeast(0.0)
-        } else {
-            totalReceivable = (totalReceivable + delta).coerceAtLeast(0.0)
-        }
-
-        val labelPrefix = if (kind == LedgerKind.LOAN) "মোট ঋণ/পাবে" else "মোট পাবো"
-        val statusText = if (settlement > 0.0) {
-            "$labelPrefix: ${formatTk(newVal)} (পরিশোধ ${formatTk(settlement)})"
-        } else {
-            "$labelPrefix: ${formatTk(newVal)}"
-        }
-
-        val detail = EntryDetailItem(
-            id = nextEntryId++,
-            date = date,
-            primaryAmount = amount,
-            settlementAmount = settlement,
-            resultingBalance = newVal,
-            note = note.ifBlank {
-                if (settlement > 0.0) {
-                    "যুক্ত ${formatTk(amount)} • পরিশোধ ${formatTk(settlement)}"
-                } else {
-                    "যুক্ত ${formatTk(amount)}"
-                }
-            }
-        )
-
-        if (existingIdx >= 0) {
-            val currentGroup = targetList[existingIdx]
-            targetList[existingIdx] = currentGroup.copy(
-                latestDate = date,
-                latestStatusText = statusText,
-                latestNumericValue = newVal,
-                isPositive = kind == LedgerKind.RECEIVABLE,
-                entries = listOf(detail) + currentGroup.entries
-            )
-        } else {
-            targetList.add(
-                0,
-                GroupedEntry(
-                    keyName = cleanPerson,
-                    categoryLabel = kind.label,
-                    latestDate = date,
-                    latestStatusText = statusText,
-                    latestNumericValue = newVal,
-                    isPositive = kind == LedgerKind.RECEIVABLE,
-                    entries = listOf(detail) + emptyList()
-                )
-            )
-        }
+        return list.firstOrNull { it.keyName.equals(name, ignoreCase = true) }?.latestNumericValue ?: 0.0
     }
 
     fun commitDraftToLedger(draft: VoiceDraft) {
-        val today = currentDateFormatted()
-        when (draft.category) {
-            VoiceCategory.INCOME -> recordIncome(
-                source = draft.partyOrSourceName,
-                amount = draft.primaryAmount,
-                date = today,
-                note = "ভয়েস এন্ট্রি"
-            )
-            VoiceCategory.EXPENSE -> recordExpense(
-                source = draft.partyOrSourceName,
-                amount = draft.primaryAmount,
-                date = today,
-                note = "ভয়েস এন্ট্রি"
-            )
-            VoiceCategory.SHOP_DUE -> recordShopDue(
-                shopName = draft.partyOrSourceName,
-                date = today,
-                dueOrCost = draft.primaryAmount,
-                deposit = draft.depositAmount,
-                settlement = draft.settlementAmount,
-                note = "ভয়েস এন্ট্রি"
-            )
-            VoiceCategory.LOAN -> recordLoanOrReceivable(
-                kind = LedgerKind.LOAN,
-                personName = draft.partyOrSourceName,
-                date = today,
-                amount = draft.primaryAmount,
-                settlement = draft.settlementAmount,
-                note = "ভয়েস এন্ট্রি"
-            )
-            VoiceCategory.RECEIVABLE -> recordLoanOrReceivable(
-                kind = LedgerKind.RECEIVABLE,
-                personName = draft.partyOrSourceName,
-                date = today,
-                amount = draft.primaryAmount,
-                settlement = draft.settlementAmount,
-                note = "ভয়েস এন্ট্রি"
-            )
-            VoiceCategory.UNKNOWN -> Unit
-        }
-    }
-
-    fun handleSpokenInput(rawText: String) {
-        heardTranscript = rawText
-        val normalized = normalizeBanglaDigits(rawText).lowercase(Locale.getDefault()).trim()
-
-        if (voiceStage == VoiceStage.CONFIRM_ADD_PARTY && pendingDraft != null) {
-            val isYes = normalized.contains("হ্যা") || normalized.contains("হ্যাঁ") || normalized.contains("হুম") || normalized.contains("ঠিক") || normalized.contains("করুন") || normalized.contains("yes")
-            if (isYes) {
-                val draft = pendingDraft!!
-                ensurePartyOrSourceExists(draft.category, draft.partyOrSourceName)
-                val updatedDraft = draft.copy(isMissingParty = false)
-                pendingDraft = updatedDraft
-                voiceStage = VoiceStage.CONFIRM_ENTRY
-                voiceStatusMessage = updatedDraft.summaryForConfirmation
-                speakBangla(updatedDraft.summaryForConfirmation)
-            } else {
-                pendingDraft = null
-                voiceStage = VoiceStage.IDLE
-                val cancelMsg = "নাম যোগ করা ও এন্ট্রি বাতিল করা হয়েছে।"
-                voiceStatusMessage = cancelMsg
-                speakBangla(cancelMsg)
-            }
-            return
-        }
-
-        if (voiceStage == VoiceStage.CONFIRM_ENTRY && pendingDraft != null) {
-            val isYes = normalized.contains("হ্যা") || normalized.contains("হ্যাঁ") || normalized.contains("কনফার্ম") || normalized.contains("ঠিক") || normalized.contains("যুক্ত") || normalized.contains("yes")
-            val isCancel = normalized.contains("বাতিল") || normalized.contains("না") || normalized.contains("cancel") || normalized.contains("no")
-            when {
-                isYes -> {
-                    val draft = pendingDraft!!
-                    commitDraftToLedger(draft)
-                    pendingDraft = null
-                    voiceStage = VoiceStage.DONE_MESSAGE
-                    voiceStatusMessage = draft.finalAddedMessage
-                    speakBangla(draft.finalAddedMessage)
-                    scope.launch { snackbarHostState.showSnackbar(draft.finalAddedMessage) }
-                }
-                isCancel -> {
-                    pendingDraft = null
-                    voiceStage = VoiceStage.IDLE
-                    val msg = "এন্ট্রি বাতিল করা হয়েছে।"
-                    voiceStatusMessage = msg
-                    speakBangla(msg)
-                }
-                else -> {
-                    val askAgain = "দয়া করে বলুন যুক্ত করব নাকি বাতিল করব?"
-                    voiceStatusMessage = askAgain
-                    speakBangla(askAgain)
-                }
-            }
-            return
-        }
-
-        val draft = buildVoiceDraft(
-            rawSpokenText = rawText,
-            incomeSources = incomeSources,
-            expenseSources = expenseSources,
-            shopNames = shopNames,
-            loanLenders = loanLenders,
-            receivablePersons = receivablePersons,
-            currentBalanceProvider = { cat, nm -> getCurrentBalance(cat, nm) }
+        updateTotalsAndGroups(
+            category = draft.category,
+            transType = draft.transactionType,
+            partyName = draft.partyOrSourceName,
+            amount = draft.amount,
+            date = currentDateFormatted(),
+            note = "ভয়েস এন্ট্রি"
         )
-
-        if (draft.category == VoiceCategory.UNKNOWN || (draft.primaryAmount <= 0.0 && draft.depositAmount <= 0.0 && draft.settlementAmount <= 0.0)) {
-            val err = "হিসাবের ধরন বা টাকার পরিমাণ স্পষ্ট বোঝা যায়নি। আবার বলুন।"
-            voiceStage = VoiceStage.IDLE
-            voiceStatusMessage = err
-            speakBangla(err)
-            return
-        }
-
-        if (draft.isMissingParty) {
-            pendingDraft = draft
-            voiceStage = VoiceStage.CONFIRM_ADD_PARTY
-            val missingAsk = "মনে হচ্ছে এই তথ্য ${draft.category.banglaLabel} হিসেবে যুক্ত করতে হবে, কিন্তু ${draft.partyOrSourceName} নামটি হিসাবে যুক্ত করা নেই, আপনি কি যুক্ত করতে চান?"
-            voiceStatusMessage = missingAsk
-            speakBangla(missingAsk)
-        } else {
-            pendingDraft = draft
-            voiceStage = VoiceStage.CONFIRM_ENTRY
-            voiceStatusMessage = draft.summaryForConfirmation
-            speakBangla(draft.summaryForConfirmation)
-        }
     }
 
     val speechRecognizer = remember {
@@ -847,6 +663,15 @@ fun HisabAppRoot() {
         onDispose {
             speechRecognizer?.destroy()
         }
+    }
+
+    fun endGlobalVoiceSession(speakClose: Boolean = true) {
+        speechRecognizer?.stopListening()
+        voiceStage = VoiceStage.OFF
+        pendingDraft = null
+        val msg = "হিসাব এসিস্ট্যান্ট বন্ধ করা হয়েছে।"
+        voiceStatusMessage = msg
+        if (speakClose) speakBangla(msg)
     }
 
     fun beginListeningNow() {
@@ -880,18 +705,101 @@ fun HisabAppRoot() {
             }
             override fun onError(error: Int) {
                 if (voiceStage == VoiceStage.LISTENING_COMMAND) {
-                    voiceStage = VoiceStage.IDLE
+                    voiceStage = VoiceStage.OFF
                 }
-                val errMsg = "ভয়েস শোনা যায়নি, আবার মাইক্রোফোন চেপে বলুন।"
-                voiceStatusMessage = errMsg
+                voiceStatusMessage = "ভয়েস শোনা যায়নি। 'হিসাব চালু করো' বলে আবার চেষ্টা করুন।"
             }
             override fun onResults(results: Bundle?) {
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val best = matches?.firstOrNull()
                 if (!best.isNullOrBlank()) {
-                    handleSpokenInput(best)
+                    heardTranscript = best
+                    val norm = normalizeBanglaDigits(best).lowercase(Locale.getDefault()).trim()
+                    if (norm.contains("হিসাব শেষ") || norm.contains("বন্ধ করো")) {
+                        endGlobalVoiceSession(speakClose = true)
+                        return
+                    }
+
+                    if (voiceStage == VoiceStage.CONFIRM_ADD_PARTY && pendingDraft != null) {
+                        val isYes = norm.contains("হ্যা") || norm.contains("হ্যাঁ") || norm.contains("ঠিক আছে") || norm.contains("যোগ করো") || norm.contains("সেভ করো") || norm.contains("কনফার্ম")
+                        if (isYes) {
+                            val draft = pendingDraft!!
+                            ensurePartyOrSourceExists(draft.category, draft.partyOrSourceName)
+                            commitDraftToLedger(draft)
+                            val finalMsg = draft.finalSuccessMessage
+                            pendingDraft = null
+                            voiceStage = VoiceStage.OFF
+                            voiceStatusMessage = finalMsg
+                            speakBangla(finalMsg)
+                            scope.launch { snackbarHostState.showSnackbar(finalMsg) }
+                        } else {
+                            pendingDraft = null
+                            voiceStage = VoiceStage.OFF
+                            val cancelMsg = "অপারেশন বাতিল করা হয়েছে।"
+                            voiceStatusMessage = cancelMsg
+                            speakBangla(cancelMsg)
+                        }
+                        return
+                    }
+
+                    if (voiceStage == VoiceStage.CONFIRM_ENTRY && pendingDraft != null) {
+                        val isYes = norm.contains("হ্যা") || norm.contains("হ্যাঁ") || norm.contains("ঠিক আছে") || norm.contains("যোগ করো") || norm.contains("সেভ করো") || norm.contains("কনফার্ম")
+                        val isCancel = norm.contains("না") || norm.contains("বাতিল")
+                        if (isYes) {
+                            val draft = pendingDraft!!
+                            commitDraftToLedger(draft)
+                            val finalMsg = draft.finalSuccessMessage
+                            pendingDraft = null
+                            voiceStage = VoiceStage.OFF
+                            voiceStatusMessage = finalMsg
+                            speakBangla(finalMsg)
+                            scope.launch { snackbarHostState.showSnackbar(finalMsg) }
+                        } else if (isCancel) {
+                            pendingDraft = null
+                            voiceStage = VoiceStage.OFF
+                            val cancelMsg = "এন্ট্রি বাতিল করা হয়েছে।"
+                            voiceStatusMessage = cancelMsg
+                            speakBangla(cancelMsg)
+                        } else {
+                            val askAgain = "সেভ করার জন্য 'কনফার্ম', 'ঠিক আছে' বা 'সেভ করো' বলুন।"
+                            voiceStatusMessage = askAgain
+                            speakBangla(askAgain)
+                        }
+                        return
+                    }
+
+                    val draft = buildVoiceDraft(
+                        rawSpokenText = best,
+                        incomeSources = incomeSources,
+                        expenseSources = expenseSources,
+                        shopNames = shopNames,
+                        loanLenders = loanLenders,
+                        receivablePersons = receivablePersons,
+                        currentBalanceProvider = { cat, nm -> getCurrentBalance(cat, nm) }
+                    )
+
+                    if (draft.amount <= 0.0 || draft.category == VoiceCategory.UNKNOWN) {
+                        val err = "হিসাবের ধরন বা টাকার পরিমাণ স্পষ্ট নয়। আবার বলুন।"
+                        voiceStage = VoiceStage.OFF
+                        voiceStatusMessage = err
+                        speakBangla(err)
+                        return
+                    }
+
+                    if (draft.isMissingParty) {
+                        pendingDraft = draft
+                        voiceStage = VoiceStage.CONFIRM_ADD_PARTY
+                        val missingAsk = "${draft.partyOrSourceName} তালিকায় নেই। নতুন নাম হিসেবে যোগ করে ${draft.summaryForUser}"
+                        voiceStatusMessage = missingAsk
+                        speakBangla(missingAsk)
+                    } else {
+                        pendingDraft = draft
+                        voiceStage = VoiceStage.CONFIRM_ENTRY
+                        voiceStatusMessage = draft.summaryForUser
+                        speakBangla(draft.summaryForUser)
+                    }
                 } else {
-                    voiceStage = VoiceStage.IDLE
+                    voiceStage = VoiceStage.OFF
                     voiceStatusMessage = "কোনো কথা শোনা যায়নি।"
                 }
             }
@@ -902,7 +810,7 @@ fun HisabAppRoot() {
         try {
             recognizer.startListening(intent)
         } catch (_: Exception) {
-            voiceStage = VoiceStage.IDLE
+            voiceStage = VoiceStage.OFF
             voiceStatusMessage = "ভয়েস রেকর্ডিং শুরু করা যায়নি।"
         }
     }
@@ -917,14 +825,9 @@ fun HisabAppRoot() {
         }
     }
 
-    fun triggerMicListening() {
-        showVoiceBox = true
-        if (voiceStage == VoiceStage.LISTENING_COMMAND) {
-            speechRecognizer?.stopListening()
-            voiceStage = VoiceStage.IDLE
-            voiceStatusMessage = "শোনা বন্ধ করা হয়েছে।"
-            return
-        }
+    fun startGlobalVoiceSession() {
+        voiceStage = VoiceStage.LISTENING_COMMAND
+        voiceStatusMessage = "হিসাব এসিস্ট্যান্ট চালু হয়েছে। আপনার লেনদেনটি বলুন..."
         val granted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO
@@ -933,13 +836,6 @@ fun HisabAppRoot() {
             beginListeningNow()
         } else {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-
-    fun openVoiceAssistantBox() {
-        showVoiceBox = true
-        if (voiceStage == VoiceStage.IDLE || voiceStage == VoiceStage.DONE_MESSAGE) {
-            voiceStatusMessage = "ভয়েস এসিস্ট্যান্ট প্রস্তুত। নিচের মাইক্রোফোন বাটন চেপে কথা বলুন।"
         }
     }
 
@@ -996,22 +892,10 @@ fun HisabAppRoot() {
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                snackbarHostState.showSnackbar("কোনো নতুন নোটিফিকেশন নেই")
-                            }
-                        }
-                    ) {
+                    IconButton(onClick = { scope.launch { snackbarHostState.showSnackbar("কোনো নোটিফিকেশন নেই") } }) {
                         Icon(Icons.Filled.Notifications, contentDescription = "নোটিফিকেশন")
                     }
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                snackbarHostState.showSnackbar("লগআউট অনুরোধ গৃহীত হয়েছে")
-                            }
-                        }
-                    ) {
+                    IconButton(onClick = { scope.launch { snackbarHostState.showSnackbar("লগআউট সফল") } }) {
                         Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "লগআউট")
                     }
                 }
@@ -1020,100 +904,107 @@ fun HisabAppRoot() {
         bottomBar = {
             if (currentRoute != AppRoute.PARTY_DETAIL) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    if (showVoiceBox) {
+                    if (voiceStage != VoiceStage.OFF) {
                         VoiceAssistantBox(
                             voiceStage = voiceStage,
                             heardTranscript = heardTranscript,
                             statusMessage = voiceStatusMessage,
                             pendingDraft = pendingDraft,
-                            onMicClick = { triggerMicListening() },
+                            onMicClick = {
+                                if (voiceStage == VoiceStage.LISTENING_COMMAND) {
+                                    speechRecognizer?.stopListening()
+                                    voiceStage = VoiceStage.OFF
+                                    voiceStatusMessage = "শোনা থামানো হয়েছে।"
+                                } else {
+                                    beginListeningNow()
+                                }
+                            },
                             onConfirmAddParty = {
                                 val draft = pendingDraft
                                 if (draft != null) {
                                     ensurePartyOrSourceExists(draft.category, draft.partyOrSourceName)
-                                    val updated = draft.copy(isMissingParty = false)
-                                    pendingDraft = updated
-                                    voiceStage = VoiceStage.CONFIRM_ENTRY
-                                    voiceStatusMessage = updated.summaryForConfirmation
-                                    speakBangla(updated.summaryForConfirmation)
+                                    commitDraftToLedger(draft)
+                                    val finalMsg = draft.finalSuccessMessage
+                                    pendingDraft = null
+                                    voiceStage = VoiceStage.OFF
+                                    voiceStatusMessage = finalMsg
+                                    speakBangla(finalMsg)
+                                    scope.launch { snackbarHostState.showSnackbar(finalMsg) }
                                 }
                             },
                             onConfirmEntry = {
                                 val draft = pendingDraft
                                 if (draft != null) {
                                     commitDraftToLedger(draft)
+                                    val finalMsg = draft.finalSuccessMessage
                                     pendingDraft = null
-                                    voiceStage = VoiceStage.DONE_MESSAGE
-                                    voiceStatusMessage = draft.finalAddedMessage
-                                    speakBangla(draft.finalAddedMessage)
-                                    scope.launch { snackbarHostState.showSnackbar(draft.finalAddedMessage) }
+                                    voiceStage = VoiceStage.OFF
+                                    voiceStatusMessage = finalMsg
+                                    speakBangla(finalMsg)
+                                    scope.launch { snackbarHostState.showSnackbar(finalMsg) }
                                 }
                             },
                             onCancelVoiceAction = {
                                 speechRecognizer?.stopListening()
                                 pendingDraft = null
-                                voiceStage = VoiceStage.IDLE
-                                val msg = "বাতিল করা হয়েছে।"
+                                voiceStage = VoiceStage.OFF
+                                val msg = "অপারেশন বাতিল করা হয়েছে।"
                                 voiceStatusMessage = msg
                                 speakBangla(msg)
                             },
-                            onCloseBox = {
-                                speechRecognizer?.stopListening()
-                                if (voiceStage == VoiceStage.LISTENING_COMMAND) {
-                                    voiceStage = VoiceStage.IDLE
-                                }
-                                showVoiceBox = false
-                            }
+                            onCloseBox = { endGlobalVoiceSession(speakClose = true) }
                         )
                     }
 
-                    // নেভিগেশন মেনুর ঠিক ওপরে ভয়েস আইকন বার
                     Surface(
                         color = NavyHeaderColor.copy(alpha = 0.96f),
                         contentColor = WhiteOnNavy,
-                        tonalElevation = 2.dp,
+                        tonalElevation = 6.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { openVoiceAssistantBox() }
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (voiceStage == VoiceStage.LISTENING_COMMAND) Icons.Filled.Stop else Icons.Filled.Mic,
-                                        contentDescription = "ভয়েস এসিস্ট্যান্ট",
-                                        tint = NavyHeaderColor,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (voiceStage != VoiceStage.OFF) Color(0xFFEF4444) else Color(0xFF10B981),
+                                    modifier = Modifier.size(14.dp)
+                                ) {}
                                 Text(
-                                    text = if (voiceStage == VoiceStage.LISTENING_COMMAND) {
-                                        "শুনছি... কথা বলুন"
-                                    } else {
-                                        "ভয়েস এসিস্ট্যান্ট খুলুন"
-                                    },
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = WhiteOnNavy,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    text = if (voiceStage != VoiceStage.OFF) "ভয়েস এসিস্ট্যান্ট সক্রিয়" : "ভয়েস এসিস্ট্যান্ট নিষ্ক্রিয়",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (voiceStage == VoiceStage.OFF) {
+                                    Button(
+                                        onClick = { startGlobalVoiceSession() },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = WhiteOnNavy)
+                                    ) {
+                                        Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("হিসাব চালু করো", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = { endGlobalVoiceSession(speakClose = true) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444), contentColor = WhiteOnNavy)
+                                    ) {
+                                        Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("হিসাব শেষ", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1198,7 +1089,7 @@ fun HisabAppRoot() {
                         groups = incomeGroups,
                         onAddOption = { ensurePartyOrSourceExists(VoiceCategory.INCOME, it) },
                         onSubmitSimpleEntry = { src, amt, note ->
-                            recordIncome(src, amt, currentDateFormatted(), note)
+                            updateTotalsAndGroups(VoiceCategory.INCOME, TransactionType.EXPENSE_PURCHASE, src, amt, currentDateFormatted(), note)
                             scope.launch { snackbarHostState.showSnackbar("আয় যুক্ত হয়েছে") }
                         },
                         onSelectGroup = { openPartyDetail(it, AppRoute.INCOME) }
@@ -1216,7 +1107,7 @@ fun HisabAppRoot() {
                         groups = expenseGroups,
                         onAddOption = { ensurePartyOrSourceExists(VoiceCategory.EXPENSE, it) },
                         onSubmitSimpleEntry = { src, amt, note ->
-                            recordExpense(src, amt, currentDateFormatted(), note)
+                            updateTotalsAndGroups(VoiceCategory.EXPENSE, TransactionType.EXPENSE_PURCHASE, src, amt, currentDateFormatted(), note)
                             scope.launch { snackbarHostState.showSnackbar("ব্যয় যুক্ত হয়েছে") }
                         },
                         onSelectGroup = { openPartyDetail(it, AppRoute.EXPENSE) }
@@ -1239,12 +1130,19 @@ fun HisabAppRoot() {
                             }
                             ensurePartyOrSourceExists(cat, name)
                         },
-                        onSaveShopDue = { shop, dueAmt, depAmt, setAmt, note ->
-                            recordShopDue(shop, currentDateFormatted(), dueAmt, depAmt, setAmt, note)
+                        onSaveShopDue = { shop, dueAmt, isDeposit, note ->
+                            val tType = if (isDeposit) TransactionType.EXPENSE_DEPOSIT else TransactionType.EXPENSE_PURCHASE
+                            updateTotalsAndGroups(VoiceCategory.SHOP_DUE, tType, shop, dueAmt, currentDateFormatted(), note)
                             scope.launch { snackbarHostState.showSnackbar("দোকানের হিসাব যুক্ত হয়েছে") }
                         },
-                        onSaveLoanOrReceivable = { kind, person, amt, setAmt, note ->
-                            recordLoanOrReceivable(kind, person, currentDateFormatted(), amt, setAmt, note)
+                        onSaveLoanOrReceivable = { kind, person, amt, isRepayment, note ->
+                            val cat = if (kind == LedgerKind.LOAN) VoiceCategory.LOAN else VoiceCategory.RECEIVABLE
+                            val tType = if (kind == LedgerKind.LOAN) {
+                                if (isRepayment) TransactionType.LOAN_REPAID_BY_ME else TransactionType.LOAN_TOOK
+                            } else {
+                                if (isRepayment) TransactionType.LOAN_REPAID_TO_ME else TransactionType.LOAN_GAVE
+                            }
+                            updateTotalsAndGroups(cat, tType, person, amt, currentDateFormatted(), note)
                             scope.launch { snackbarHostState.showSnackbar("লেনদেন যুক্ত হয়েছে") }
                         },
                         onSelectGroup = { openPartyDetail(it, AppRoute.TRANSACTION) }
@@ -1424,7 +1322,7 @@ private fun VoiceAssistantBox(
                     ) {
                         Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("হ্যাঁ, যোগ করুন", fontSize = 12.sp)
+                        Text("সেভ করো", fontSize = 12.sp)
                     }
                     OutlinedButton(onClick = onCancelVoiceAction) {
                         Text("বাতিল", fontSize = 12.sp)
@@ -1436,7 +1334,7 @@ private fun VoiceAssistantBox(
                     ) {
                         Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("কনফার্ম", fontSize = 12.sp)
+                        Text("ঠিক আছে", fontSize = 12.sp)
                     }
                     OutlinedButton(onClick = onCancelVoiceAction) {
                         Text("বাতিল", fontSize = 12.sp)
@@ -1504,7 +1402,6 @@ private fun HomeDashboardScreen(
             )
         }
 
-        // ১ম সারি: মোট আয় ও মোট ব্যয়
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1533,7 +1430,6 @@ private fun HomeDashboardScreen(
             }
         }
 
-        // ২য় সারি: দোকানে বাকি ও লেনদেন (২ ভাগে বিভক্ত: ঋণ, আমি পাবো)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1917,8 +1813,8 @@ private fun TransactionPageScreen(
     loanGroups: List<GroupedEntry>,
     receivableGroups: List<GroupedEntry>,
     onAddParty: (LedgerKind, String) -> Unit,
-    onSaveShopDue: (shop: String, dueAmt: Double, depAmt: Double, setAmt: Double, note: String) -> Unit,
-    onSaveLoanOrReceivable: (kind: LedgerKind, person: String, amt: Double, setAmt: Double, note: String) -> Unit,
+    onSaveShopDue: (shop: String, dueAmt: Double, isDeposit: Boolean, note: String) -> Unit,
+    onSaveLoanOrReceivable: (kind: LedgerKind, person: String, amt: Double, isRepayment: Boolean, note: String) -> Unit,
     onSelectGroup: (GroupedEntry) -> Unit
 ) {
     var selectedTabIndex by remember { mutableIntStateOf(0) }
@@ -1950,8 +1846,8 @@ private fun TransactionPageScreen(
     var newPartyName by remember { mutableStateOf("") }
 
     var primaryAmountText by remember { mutableStateOf("") }
-    var depositAmountText by remember { mutableStateOf("") }
-    var settlementAmountText by remember { mutableStateOf("") }
+    var isRepaymentCheckbox by remember { mutableStateOf(false) }
+    var isDepositCheckbox by remember { mutableStateOf(false) }
     var noteText by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
@@ -2063,39 +1959,23 @@ private fun TransactionPageScreen(
                                 primaryAmountText = it
                                 errorMsg = null
                             },
-                            label = {
-                                Text(
-                                    when (currentKind) {
-                                        LedgerKind.SHOP_DUE -> "বাকি / খরচের পরিমাণ"
-                                        LedgerKind.LOAN -> "ঋণের পরিমাণ"
-                                        LedgerKind.RECEIVABLE -> "পাবো টাকার পরিমাণ"
-                                    }
-                                )
-                            },
+                            label = { Text("টাকার পরিমাণ") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
 
                         if (currentKind == LedgerKind.SHOP_DUE) {
-                            OutlinedTextField(
-                                value = depositAmountText,
-                                onValueChange = { depositAmountText = it },
-                                label = { Text("জমা (ঐচ্ছিক)") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = isDepositCheckbox, onCheckedChange = { isDepositCheckbox = it })
+                                Text("এটি পূর্বের বাকি বাবদ জমাকৃত টাকা")
+                            }
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = isRepaymentCheckbox, onCheckedChange = { isRepaymentCheckbox = it })
+                                Text("এটি ঋণ বা পাওনা পরিশোধের টাকা")
+                            }
                         }
-
-                        OutlinedTextField(
-                            value = settlementAmountText,
-                            onValueChange = { settlementAmountText = it },
-                            label = { Text("পরিশোধ (ঐচ্ছিক)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
 
                         OutlinedTextField(
                             value = noteText,
@@ -2116,22 +1996,20 @@ private fun TransactionPageScreen(
                                     return@Button
                                 }
                                 val pAmt = primaryAmountText.trim().toDoubleOrNull() ?: 0.0
-                                val dAmt = depositAmountText.trim().toDoubleOrNull() ?: 0.0
-                                val sAmt = settlementAmountText.trim().toDoubleOrNull() ?: 0.0
-                                if (pAmt <= 0.0 && dAmt <= 0.0 && sAmt <= 0.0) {
-                                    errorMsg = "অন্তত একটি টাকার পরিমাণ লিখুন।"
+                                if (pAmt <= 0.0) {
+                                    errorMsg = "সঠিক টাকার পরিমাণ লিখুন।"
                                     return@Button
                                 }
 
                                 if (currentKind == LedgerKind.SHOP_DUE) {
-                                    onSaveShopDue(selectedParty, pAmt, dAmt, sAmt, noteText.trim())
+                                    onSaveShopDue(selectedParty, pAmt, isDepositCheckbox, noteText.trim())
                                 } else {
-                                    onSaveLoanOrReceivable(currentKind, selectedParty, pAmt, sAmt, noteText.trim())
+                                    onSaveLoanOrReceivable(currentKind, selectedParty, pAmt, isRepaymentCheckbox, noteText.trim())
                                 }
 
                                 primaryAmountText = ""
-                                depositAmountText = ""
-                                settlementAmountText = ""
+                                isDepositCheckbox = false
+                                isRepaymentCheckbox = false
                                 noteText = ""
                                 isFormExpanded = false
                             },
@@ -2233,14 +2111,14 @@ private fun GroupedSummaryRowCard(
 
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = group.latestStatusText,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    text = group.latestShortStatus,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold,
                     color = statusColor,
                     maxLines = 1
                 )
                 Text(
-                    text = "${group.entries.size}টি এন্ট্রি • বিস্তারিত",
+                    text = "${group.entries.size}টি এন্ট্রি",
                     fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
@@ -2269,14 +2147,15 @@ private fun PartyDetailHistoryScreen(group: GroupedEntry) {
                 ) {
                     Text(
                         text = group.keyName,
-                        fontSize = 16.sp,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = NavyHeaderColor
                     )
                     Text(
-                        text = "বিভাগ: ${group.categoryLabel} • সর্বশেষ: ${group.latestStatusText}",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        text = "বিভাগ: ${group.categoryLabel} • ${group.latestShortStatus}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
@@ -2303,23 +2182,17 @@ private fun PartyDetailHistoryScreen(group: GroupedEntry) {
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "পরিমাণ: ${formatTk(item.primaryAmount)}",
-                            fontSize = 12.sp,
+                            text = "${item.typeLabel}: ${formatTk(item.amount)}",
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = NavyHeaderColor
                         )
                     }
-                    if (item.depositAmount > 0.0 || item.settlementAmount > 0.0) {
-                        Text(
-                            text = "জমা: ${formatTk(item.depositAmount)} • পরিশোধ: ${formatTk(item.settlementAmount)}",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                     Text(
-                        text = "হিসাবের অবস্থা: ${formatTk(item.resultingBalance)}",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        text = "লেনদেন পরবর্তী ব্যালেন্স: ${formatTk(item.resultingPartyTotal)}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.primary
                     )
                     if (item.note.isNotBlank()) {
                         Text(
@@ -2408,7 +2281,6 @@ private fun SettingsManagementScreen(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // প্রোফাইল সেটিংস সেকশন
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -2419,34 +2291,11 @@ private fun SettingsManagementScreen(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "প্রোফাইল সেটিংস",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = NavyHeaderColor
-                    )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        HeaderProfileAvatar(
-                            bitmap = profileBitmap,
-                            size = 64.dp,
-                            onClick = {
-                                photoPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            }
-                        )
+                    Text(text = "প্রোফাইল সেটিংস", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = NavyHeaderColor)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        HeaderProfileAvatar(bitmap = profileBitmap, size = 64.dp, onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    photoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                }
-                            ) {
+                            OutlinedButton(onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
                                 Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("ছবি যোগ/এডিট", fontSize = 12.sp)
@@ -2461,50 +2310,16 @@ private fun SettingsManagementScreen(
                         }
                     }
 
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        label = { Text("নাম") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = usernameInput,
-                        onValueChange = { usernameInput = it },
-                        label = { Text("ইউজার নাম") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = phoneInput,
-                        onValueChange = { phoneInput = it },
-                        label = { Text("ফোন নাম্বার") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = emailInput,
-                        onValueChange = { emailInput = it },
-                        label = { Text("ইমেইল") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = dobInput,
-                        onValueChange = { dobInput = it },
-                        label = { Text("জন্মতারিখ (যেমন: 01/01/1995)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    OutlinedTextField(value = nameInput, onValueChange = { nameInput = it }, label = { Text("নাম") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = usernameInput, onValueChange = { usernameInput = it }, label = { Text("ইউজার নাম") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = phoneInput, onValueChange = { phoneInput = it }, label = { Text("ফোন নাম্বার") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = emailInput, onValueChange = { emailInput = it }, label = { Text("ইমেইল") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = dobInput, onValueChange = { dobInput = it }, label = { Text("জন্মতারিখ (যেমন: 01/01/1995)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
                     Button(
                         onClick = { onSaveProfile(nameInput, usernameInput, phoneInput, emailInput, dobInput) },
                         colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp)
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
                     ) {
                         Text("প্রোফাইল সংরক্ষণ করুন", fontWeight = FontWeight.Bold)
                     }
@@ -2512,96 +2327,31 @@ private fun SettingsManagementScreen(
             }
         }
 
-        // আয়ের উৎস সেটিংস
         item {
             CommaListWithCheckedDropdownBox(
-                sectionTitle = "আয়ের উৎস সেটিংস",
-                commaListLabel = "আপনার আয়ের উৎসঃ",
-                dropdownLabel = "আয়ের উৎস ড্রপডাউন",
-                customInputLabel = "নতুন আয়ের উৎস লিখুন",
-                items = incomeSources,
-                onAddItem = { newItem ->
-                    onAddIncomeSource(newItem)
-                    onNotify("'$newItem' আয়ের উৎসে যুক্ত হয়েছে")
-                }
+                sectionTitle = "আয়ের উৎস সেটিংস", commaListLabel = "আপনার আয়ের উৎসঃ", dropdownLabel = "আয়ের উৎস ড্রপডাউন", customInputLabel = "নতুন আয়ের উৎস লিখুন", items = incomeSources,
+                onAddItem = { newItem -> onAddIncomeSource(newItem); onNotify("'$newItem' আয়ের উৎসে যুক্ত হয়েছে") }
             )
         }
 
-        // ব্যয়ের খাত সেটিংস
         item {
             CommaListWithCheckedDropdownBox(
-                sectionTitle = "ব্যয়ের খাত সেটিংস",
-                commaListLabel = "আপনার ব্যয়ের খাতঃ",
-                dropdownLabel = "ব্যয়ের খাত ড্রপডাউন",
-                customInputLabel = "নতুন ব্যয়ের খাত লিখুন",
-                items = expenseSources,
-                onAddItem = { newItem ->
-                    onAddExpenseSource(newItem)
-                    onNotify("'$newItem' ব্যয়ের খাতে যুক্ত হয়েছে")
-                }
+                sectionTitle = "ব্যয়ের খাত সেটিংস", commaListLabel = "আপনার ব্যয়ের খাতঃ", dropdownLabel = "ব্যয়ের খাত ড্রপডাউন", customInputLabel = "নতুন ব্যয়ের খাত লিখুন", items = expenseSources,
+                onAddItem = { newItem -> onAddExpenseSource(newItem); onNotify("'$newItem' ব্যয়ের খাতে যুক্ত হয়েছে") }
             )
         }
 
-        // লেনদেনের সেটিংস (দোকানদার, ঋণ, আমি পাবো)
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "লেনদেনের সেটিংস",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = NavyHeaderColor
-                    )
-
-                    CommaListWithCheckedDropdownBox(
-                        sectionTitle = "দোকানদারের তালিকা",
-                        commaListLabel = "আপনার দোকানসমূহঃ",
-                        dropdownLabel = "দোকান ড্রপডাউন",
-                        customInputLabel = "নতুন দোকানের নাম লিখুন",
-                        items = shopNames,
-                        onAddItem = {
-                            onAddShopName(it)
-                            onNotify("'$it' দোকানের তালিকায় যুক্ত হয়েছে")
-                        },
-                        wrapInCard = false
-                    )
-
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(text = "লেনদেনের সেটিংস", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = NavyHeaderColor)
+                    CommaListWithCheckedDropdownBox(sectionTitle = "দোকানদারের তালিকা", commaListLabel = "আপনার দোকানসমূহঃ", dropdownLabel = "দোকান ড্রপডাউন", customInputLabel = "নতুন দোকানের নাম লিখুন", items = shopNames, onAddItem = { onAddShopName(it); onNotify("'$it' দোকানের তালিকায় যুক্ত হয়েছে") }, wrapInCard = false)
                     HorizontalDivider()
-
-                    CommaListWithCheckedDropdownBox(
-                        sectionTitle = "ঋণের তালিকা",
-                        commaListLabel = "আপনার ঋণদাতাসমূহঃ",
-                        dropdownLabel = "ঋণদাতা ড্রপডাউন",
-                        customInputLabel = "নতুন ঋণদাতার নাম লিখুন",
-                        items = loanLenders,
-                        onAddItem = {
-                            onAddLoanLender(it)
-                            onNotify("'$it' ঋণের তালিকায় যুক্ত হয়েছে")
-                        },
-                        wrapInCard = false
-                    )
-
+                    CommaListWithCheckedDropdownBox(sectionTitle = "ঋণের তালিকা", commaListLabel = "আপনার ঋণদাতাসমূহঃ", dropdownLabel = "ঋণদাতা ড্রপডাউন", customInputLabel = "নতুন ঋণদাতার নাম লিখুন", items = loanLenders, onAddItem = { onAddLoanLender(it); onNotify("'$it' ঋণের তালিকায় যুক্ত হয়েছে") }, wrapInCard = false)
                     HorizontalDivider()
-
-                    CommaListWithCheckedDropdownBox(
-                        sectionTitle = "আমি পাবো তালিকা",
-                        commaListLabel = "যাদের কাছে পাবোঃ",
-                        dropdownLabel = "ব্যক্তির নাম ড্রপডাউন",
-                        customInputLabel = "নতুন ব্যক্তির নাম লিখুন",
-                        items = receivablePersons,
-                        onAddItem = {
-                            onAddReceivablePerson(it)
-                            onNotify("'$it' আমি পাবো তালিকায় যুক্ত হয়েছে")
-                        },
-                        wrapInCard = false
-                    )
+                    CommaListWithCheckedDropdownBox(sectionTitle = "আমি পাবো তালিকা", commaListLabel = "যাদের কাছে পাবোঃ", dropdownLabel = "ব্যক্তির নাম ড্রপডাউন", customInputLabel = "নতুন ব্যক্তির নাম লিখুন", items = receivablePersons, onAddItem = { onAddReceivablePerson(it); onNotify("'$it' আমি পাবো তালিকায় যুক্ত হয়েছে") }, wrapInCard = false)
                 }
             }
         }
@@ -2610,13 +2360,7 @@ private fun SettingsManagementScreen(
 
 @Composable
 private fun CommaListWithCheckedDropdownBox(
-    sectionTitle: String,
-    commaListLabel: String,
-    dropdownLabel: String,
-    customInputLabel: String,
-    items: List<String>,
-    onAddItem: (String) -> Unit,
-    wrapInCard: Boolean = true
+    sectionTitle: String, commaListLabel: String, dropdownLabel: String, customInputLabel: String, items: List<String>, onAddItem: (String) -> Unit, wrapInCard: Boolean = true
 ) {
     var showSelectorPanel by remember { mutableStateOf(false) }
     var dropdownExpanded by remember { mutableStateOf(false) }
@@ -2628,141 +2372,45 @@ private fun CommaListWithCheckedDropdownBox(
 
     val contentBlock: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (wrapInCard) {
-                Text(
-                    text = sectionTitle,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = NavyHeaderColor
-                )
-            } else {
-                Text(
-                    text = sectionTitle,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = NavyHeaderColor
-                )
-            }
-
-            Text(
-                text = "$commaListLabel $commaFormatted",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
-            )
-
-            Button(
-                onClick = {
-                    showSelectorPanel = !showSelectorPanel
-                    duplicateWarning = null
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy)
-            ) {
+            Text(text = sectionTitle, fontSize = if (wrapInCard) 15.sp else 13.sp, fontWeight = FontWeight.Bold, color = NavyHeaderColor)
+            Text(text = "$commaListLabel $commaFormatted", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Button(onClick = { showSelectorPanel = !showSelectorPanel; duplicateWarning = null }, colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy)) {
                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("যোগ করুন", fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
-
             if (showSelectorPanel) {
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = selectedFromDropdown,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text(dropdownLabel) },
-                        trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = null) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .clickable { dropdownExpanded = true }
-                    )
-                    DropdownMenu(
-                        expanded = dropdownExpanded,
-                        onDismissRequest = { dropdownExpanded = false },
-                        modifier = Modifier.fillMaxWidth(0.9f)
-                    ) {
+                    OutlinedTextField(value = selectedFromDropdown, onValueChange = {}, readOnly = true, label = { Text(dropdownLabel) }, trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = null) }, modifier = Modifier.fillMaxWidth())
+                    Box(modifier = Modifier.matchParentSize().clickable { dropdownExpanded = true })
+                    DropdownMenu(expanded = dropdownExpanded, onDismissRequest = { dropdownExpanded = false }, modifier = Modifier.fillMaxWidth(0.9f)) {
                         items.forEach { entry ->
-                            val alreadyAdded = true
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Checkbox(
-                                        checked = alreadyAdded,
-                                        onCheckedChange = null
-                                    )
-                                },
-                                text = {
-                                    Text(
-                                        text = "$entry (যুক্ত আছে)",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                },
-                                onClick = {
-                                    selectedFromDropdown = entry
-                                    dropdownExpanded = false
-                                    duplicateWarning = "'$entry' ইতিপূর্বে যুক্ত আছে, পুনরায় যোগ করা যাবে না।"
-                                }
-                            )
+                            DropdownMenuItem(leadingIcon = { Checkbox(checked = true, onCheckedChange = null) }, text = { Text(text = "$entry (যুক্ত আছে)", color = MaterialTheme.colorScheme.onSurfaceVariant) }, onClick = { selectedFromDropdown = entry; dropdownExpanded = false; duplicateWarning = "'$entry' ইতিপূর্বে যুক্ত আছে।" })
                         }
                     }
                 }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = customInput,
-                        onValueChange = {
-                            customInput = it
-                            duplicateWarning = null
-                        },
-                        label = { Text(customInputLabel) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        onClick = {
-                            val clean = customInput.trim()
-                            if (clean.isEmpty()) return@Button
-                            val exists = items.any { it.equals(clean, ignoreCase = true) }
-                            if (exists) {
-                                duplicateWarning = "'$clean' ইতিপূর্বে যুক্ত আছে, পুনরায় যোগ করা যাবে না।"
-                            } else {
-                                onAddItem(clean)
-                                selectedFromDropdown = clean
-                                customInput = ""
-                                duplicateWarning = null
-                            }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = customInput, onValueChange = { customInput = it; duplicateWarning = null }, label = { Text(customInputLabel) }, singleLine = true, modifier = Modifier.weight(1f))
+                    Button(onClick = {
+                        val clean = customInput.trim()
+                        if (clean.isNotEmpty() && items.none { it.equals(clean, ignoreCase = true) }) {
+                            onAddItem(clean); selectedFromDropdown = clean; customInput = ""; duplicateWarning = null
+                        } else if (items.any { it.equals(clean, ignoreCase = true) }) {
+                            duplicateWarning = "'$clean' ইতিপূর্বে যুক্ত আছে।"
                         }
-                    ) {
+                    }) {
                         Text("যুক্ত করুন", fontSize = 12.sp)
                     }
                 }
-
                 if (duplicateWarning != null) {
-                    Text(
-                        text = duplicateWarning!!,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.error,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Text(text = duplicateWarning!!, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium)
                 }
             }
         }
     }
 
     if (wrapInCard) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-        ) {
-            Box(modifier = Modifier.padding(12.dp)) {
-                contentBlock()
-            }
-        }
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) { Box(modifier = Modifier.padding(12.dp)) { contentBlock() } }
     } else {
         contentBlock()
     }
@@ -2770,65 +2418,16 @@ private fun CommaListWithCheckedDropdownBox(
 
 @Composable
 private fun DropdownWithAddOption(
-    label: String,
-    items: List<String>,
-    selectedItem: String,
-    addOptionText: String,
-    onSelectItem: (String) -> Unit,
-    onClickAddOption: () -> Unit
+    label: String, items: List<String>, selectedItem: String, addOptionText: String, onSelectItem: (String) -> Unit, onClickAddOption: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-
     Box(modifier = Modifier.fillMaxWidth()) {
-        OutlinedTextField(
-            value = selectedItem,
-            onValueChange = {},
-            readOnly = true,
-            label = { Text(label) },
-            placeholder = { Text("নির্বাচন করুন") },
-            trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = null) },
-            modifier = Modifier.fillMaxWidth()
-        )
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .clickable { expanded = true }
-        )
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier.fillMaxWidth(0.9f)
-        ) {
-            items.forEach { item ->
-                DropdownMenuItem(
-                    text = { Text(item) },
-                    onClick = {
-                        onSelectItem(item)
-                        expanded = false
-                    }
-                )
-            }
+        OutlinedTextField(value = selectedItem, onValueChange = {}, readOnly = true, label = { Text(label) }, placeholder = { Text("নির্বাচন করুন") }, trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = null) }, modifier = Modifier.fillMaxWidth())
+        Box(modifier = Modifier.matchParentSize().clickable { expanded = true })
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.fillMaxWidth(0.9f)) {
+            items.forEach { item -> DropdownMenuItem(text = { Text(item) }, onClick = { onSelectItem(item); expanded = false }) }
             HorizontalDivider()
-            DropdownMenuItem(
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = null,
-                        tint = NavyHeaderColor
-                    )
-                },
-                text = {
-                    Text(
-                        text = addOptionText,
-                        fontWeight = FontWeight.Bold,
-                        color = NavyHeaderColor
-                    )
-                },
-                onClick = {
-                    expanded = false
-                    onClickAddOption()
-                }
-            )
+            DropdownMenuItem(leadingIcon = { Icon(imageVector = Icons.Filled.Add, contentDescription = null, tint = NavyHeaderColor) }, text = { Text(text = addOptionText, fontWeight = FontWeight.Bold, color = NavyHeaderColor) }, onClick = { expanded = false; onClickAddOption() })
         }
     }
 }
