@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -14,7 +16,21 @@ import android.speech.tts.TextToSpeech
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,7 +41,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,6 +55,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.TrendingDown
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
@@ -49,9 +66,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RemoveCircleOutline
+import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Storefront
@@ -85,6 +104,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -95,10 +115,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -119,6 +144,13 @@ import kotlin.math.ceil
 private val NavyHeaderColor = Color(0xFF131C80)
 private val LightBlueIndicator = Color(0xFF313EA8)
 private val WhiteOnNavy = Color.White
+
+private val BalanceGreenDark = Color(0xFF157A3D)
+private val BalanceGreenSoft = Color(0xFFD5F5DF)
+private val ExpenseRedDark = Color(0xFFC82828)
+private val ExpenseRedSoft = Color(0xFFFDE2E2)
+private val ShopAmberDark = Color(0xFFD97706)
+private val ReceivableTealDark = Color(0xFF0F766E)
 
 private enum class AppRoute(val title: String) {
     HOME("হোমপেজ"),
@@ -145,12 +177,12 @@ private enum class VoiceCategory(val banglaLabel: String) {
 }
 
 private enum class TransactionType {
-    EXPENSE_PURCHASE,    // দোকানে বাকি কেনাকাটা
-    EXPENSE_DEPOSIT,     // দোকানে টাকা জমা
-    LOAN_TOOK,           // কারো কাছ থেকে ঋণ/হাওলাত নেওয়া
-    LOAN_GAVE,           // কাউকে ঋণ/হাওলাত দেওয়া (আমি পাবো)
-    LOAN_REPAID_BY_ME,   // আমার নেওয়া ঋণ পরিশোধ
-    LOAN_REPAID_TO_ME    // আমাকে দেওয়া ঋণ পরিশোধ
+    EXPENSE_PURCHASE,
+    EXPENSE_DEPOSIT,
+    LOAN_TOOK,
+    LOAN_GAVE,
+    LOAN_REPAID_BY_ME,
+    LOAN_REPAID_TO_ME
 }
 
 private data class VoiceDraft(
@@ -164,10 +196,10 @@ private data class VoiceDraft(
 )
 
 private enum class VoiceStage {
-    OFF,
-    LISTENING_COMMAND,
-    CONFIRM_ADD_PARTY,
-    CONFIRM_ENTRY
+    STANDBY_ICON_ONLY,   // ভয়েস এক্সেস চালু আছে, কিন্তু "হিসাব শুরু কর" না শোনা পর্যন্ত নিষ্ক্রিয় (শুধু ডান পাশে আইকন)
+    LISTENING_COMMAND,   // হিসাব সক্রিয়, কমান্ড শুনছে
+    CONFIRM_ADD_PARTY,   // নতুন নাম যোগ ও সেভ কনফার্মেশন
+    CONFIRM_ENTRY        // লেনদেন সেভ কনফার্মেশন
 }
 
 private data class EntryDetailItem(
@@ -189,6 +221,17 @@ private data class GroupedEntry(
     val entries: List<EntryDetailItem>
 )
 
+private data class RecentActivityItem(
+    val id: Int,
+    val title: String,
+    val subtitle: String,
+    val date: String,
+    val amountText: String,
+    val isPositive: Boolean,
+    val linkedGroupKey: String? = null,
+    val linkedCategoryLabel: String? = null
+)
+
 private fun currentDateFormatted(): String {
     return SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date())
 }
@@ -208,6 +251,31 @@ private fun normalizeBanglaDigits(input: String): String {
         '৫' to '5', '৬' to '6', '৭' to '7', '৮' to '8', '৯' to '9'
     )
     return input.map { map[it] ?: it }.joinToString("")
+}
+
+private fun normalizeCommandText(raw: String): String {
+    return normalizeBanglaDigits(raw)
+        .lowercase(Locale.getDefault())
+        .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+}
+
+private fun matchesWakeCommand(spokenNorm: String, configuredWakeCommand: String): Boolean {
+    val wakeNorm = normalizeCommandText(configuredWakeCommand.ifBlank { "হিসাব শুরু কর" })
+    if (wakeNorm.isEmpty()) return false
+    if (spokenNorm.contains(wakeNorm)) return true
+    if (wakeNorm == "হিসাব শুরু কর" && (spokenNorm.contains("হিসাব শুরু করো") || spokenNorm.contains("হিসাব চালু কর") || spokenNorm.contains("হিসাব চালু করো"))) {
+        return true
+    }
+    return false
+}
+
+private fun matchesStopCommand(spokenNorm: String): Boolean {
+    return spokenNorm.contains("বন্ধ কর") ||
+        spokenNorm.contains("বন্ধ করো") ||
+        spokenNorm.contains("হিসাব শেষ") ||
+        spokenNorm.contains("হিসাব বন্ধ")
 }
 
 private fun detectTransactionTypeAndCategory(normalized: String): Pair<TransactionType, VoiceCategory> {
@@ -280,7 +348,7 @@ private fun extractCandidateName(normalized: String): String {
         .replace(Regex("""\d+(?:\.\d+)?"""), " ")
         .replace(
             Regex(
-                """\b(টাকা|আয়|ব্যয়|খরচ|বাকি|দোকান|দোকানে|ঋণ|হাওলাত|ধার|পাবো|পাবে|জমা|পরিশোধ|দিয়েছি|দিলাম|নিয়েছি|নিলাম|নিয়েছে|নিল|নিলো|নিচ্ছে|জমা|দোকানদার|কাছে|কাছ|আমার|আমাকে|করে|দিয়ে|দিয়ে|হিসাব)\b"""
+                """\b(টাকা|আয়|ব্যয়|খরচ|বাকি|দোকান|দোকানে|ঋণ|হাওলাত|ধার|পাবো|পাবে|জমা|পরিশোধ|দিয়েছি|দিলাম|নিয়েছি|নিলাম|নিয়েছে|নিল|নিলো|নিচ্ছে|জমা|দোকানদার|কাছে|কাছ|আমার|আমাকে|করে|দিয়ে|দিয়ে|হিসাব|শুরু|কর|করো)\b"""
             ),
             " "
         )
@@ -302,7 +370,7 @@ private fun buildVoiceDraft(
     receivablePersons: List<String>,
     currentBalanceProvider: (VoiceCategory, String) -> Double
 ): VoiceDraft {
-    val normalized = normalizeBanglaDigits(rawSpokenText).lowercase(Locale.getDefault()).trim()
+    val normalized = normalizeCommandText(rawSpokenText)
     val (transType, category) = detectTransactionTypeAndCategory(normalized)
     val amount = extractFirstNumber(normalized)
 
@@ -368,8 +436,6 @@ private fun buildVoiceDraft(
         }
     }
 
-    val successMsg = "হিসাব সেভ হয়ে গেছে।"
-
     return VoiceDraft(
         category = category,
         transactionType = transType,
@@ -377,7 +443,7 @@ private fun buildVoiceDraft(
         amount = amount,
         isMissingParty = isMissingParty,
         summaryForUser = summaryText,
-        finalSuccessMessage = successMsg
+        finalSuccessMessage = "হিসাব সেভ হয়ে গেছে।"
     )
 }
 
@@ -421,6 +487,7 @@ fun HisabAppRoot() {
     var phoneNumber by remember { mutableStateOf("") }
     var emailAddress by remember { mutableStateOf("") }
     var birthDate by remember { mutableStateOf("") }
+    var wakeCommandSetting by remember { mutableStateOf("হিসাব শুরু কর") }
     val accountCreatedDate by remember { mutableStateOf(currentDateFormatted()) }
 
     var profilePhotoPath by remember {
@@ -442,6 +509,9 @@ fun HisabAppRoot() {
     val loanGroups = remember { mutableStateListOf<GroupedEntry>() }
     val receivableGroups = remember { mutableStateListOf<GroupedEntry>() }
 
+    val recentActivities = remember { mutableStateListOf<RecentActivityItem>() }
+    var nextActivityId by remember { mutableIntStateOf(1) }
+
     var selectedDetailGroup by remember { mutableStateOf<GroupedEntry?>(null) }
     var nextEntryId by remember { mutableIntStateOf(1) }
 
@@ -451,10 +521,17 @@ fun HisabAppRoot() {
     var totalLoanDue by remember { mutableStateOf(0.0) }
     var totalReceivable by remember { mutableStateOf(0.0) }
 
-    var voiceStage by remember { mutableStateOf(VoiceStage.OFF) }
+    val currentBalance = (totalIncome - totalExpense).coerceAtLeast(0.0)
+
+    var hasMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var voiceStage by remember { mutableStateOf(VoiceStage.STANDBY_ICON_ONLY) }
     var heardTranscript by remember { mutableStateOf("") }
     var pendingDraft by remember { mutableStateOf<VoiceDraft?>(null) }
-    var voiceStatusMessage by remember { mutableStateOf("হিসাব এসিস্ট্যান্ট প্রস্তুত।") }
+    var voiceStatusMessage by remember { mutableStateOf("") }
 
     var ttsReady by remember { mutableStateOf(false) }
     val tts = remember {
@@ -482,6 +559,30 @@ fun HisabAppRoot() {
             tts.stop()
             tts.shutdown()
         }
+    }
+
+    fun appendRecentActivity(
+        title: String,
+        subtitle: String,
+        date: String,
+        amountText: String,
+        isPositive: Boolean,
+        linkedGroupKey: String? = null,
+        linkedCategoryLabel: String? = null
+    ) {
+        recentActivities.add(
+            0,
+            RecentActivityItem(
+                id = nextActivityId++,
+                title = title,
+                subtitle = subtitle,
+                date = date,
+                amountText = amountText,
+                isPositive = isPositive,
+                linkedGroupKey = linkedGroupKey,
+                linkedCategoryLabel = linkedCategoryLabel
+            )
+        )
     }
 
     fun updateTotalsAndGroups(
@@ -512,6 +613,7 @@ fun HisabAppRoot() {
                         GroupedEntry(cleanName, "আয়", date, "মোট আয়: ${formatTk(newTotal)}", newTotal, true, listOf(detail))
                     )
                 }
+                appendRecentActivity(cleanName, note.ifBlank { "আয় যুক্ত হয়েছে" }, date, "+${formatTk(amount)}", true, cleanName, "আয়")
             }
             VoiceCategory.EXPENSE -> {
                 totalExpense += amount
@@ -531,6 +633,7 @@ fun HisabAppRoot() {
                         GroupedEntry(cleanName, "ব্যয়", date, "মোট ব্যয়: ${formatTk(newTotal)}", newTotal, false, listOf(detail))
                     )
                 }
+                appendRecentActivity(cleanName, note.ifBlank { "ব্যয় যুক্ত হয়েছে" }, date, "-${formatTk(amount)}", false, cleanName, "ব্যয়")
             }
             VoiceCategory.SHOP_DUE -> {
                 val idx = shopDueGroups.indexOfFirst { it.keyName.equals(cleanName, ignoreCase = true) }
@@ -557,6 +660,7 @@ fun HisabAppRoot() {
                         GroupedEntry(cleanName, "দোকানের বাকি", date, statusText, newDue, false, listOf(detail))
                     )
                 }
+                appendRecentActivity(cleanName, "$typeLabel • মোট বাকি ${formatTk(newDue)}", date, formatTk(amount), transType == TransactionType.EXPENSE_DEPOSIT, cleanName, "দোকানের বাকি")
             }
             VoiceCategory.LOAN -> {
                 val idx = loanGroups.indexOfFirst { it.keyName.equals(cleanName, ignoreCase = true) }
@@ -583,6 +687,7 @@ fun HisabAppRoot() {
                         GroupedEntry(cleanName, "ঋণ", date, statusText, newLoan, false, listOf(detail))
                     )
                 }
+                appendRecentActivity(cleanName, "$typeLabel • মোট ঋণ ${formatTk(newLoan)}", date, formatTk(amount), transType == TransactionType.LOAN_REPAID_BY_ME, cleanName, "ঋণ")
             }
             VoiceCategory.RECEIVABLE -> {
                 val idx = receivableGroups.indexOfFirst { it.keyName.equals(cleanName, ignoreCase = true) }
@@ -609,6 +714,7 @@ fun HisabAppRoot() {
                         GroupedEntry(cleanName, "আমি পাবো", date, statusText, newRec, true, listOf(detail))
                     )
                 }
+                appendRecentActivity(cleanName, "$typeLabel • মোট পাওনা ${formatTk(newRec)}", date, formatTk(amount), true, cleanName, "আমি পাবো")
             }
             VoiceCategory.UNKNOWN -> Unit
         }
@@ -659,112 +765,156 @@ fun HisabAppRoot() {
         }
     }
 
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    var isRecognizerListening by remember { mutableStateOf(false) }
+
     DisposableEffect(speechRecognizer) {
         onDispose {
+            mainHandler.removeCallbacksAndMessages(null)
             speechRecognizer?.destroy()
         }
     }
 
-    fun endGlobalVoiceSession(speakClose: Boolean = true) {
-        speechRecognizer?.stopListening()
-        voiceStage = VoiceStage.OFF
-        pendingDraft = null
-        val msg = "হিসাব এসিস্ট্যান্ট বন্ধ করা হয়েছে।"
-        voiceStatusMessage = msg
-        if (speakClose) speakBangla(msg)
-    }
-
-    fun beginListeningNow() {
-        val recognizer = speechRecognizer
-        if (recognizer == null) {
-            val msg = "এই ডিভাইসে ভয়েস রিকগনিশন সাপোর্ট নেই।"
-            voiceStatusMessage = msg
-            speakBangla(msg)
-            return
-        }
+    fun startVoiceEngineLoop() {
+        val recognizer = speechRecognizer ?: return
+        if (!hasMicPermission || isRecognizerListening) return
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "bn-BD")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "হিসাব বলুন...")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
         }
 
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                voiceStage = VoiceStage.LISTENING_COMMAND
-                voiceStatusMessage = "শুনছি... কথা বলুন"
+                isRecognizerListening = true
+                if (voiceStage == VoiceStage.LISTENING_COMMAND) {
+                    voiceStatusMessage = "হিসাব সক্রিয় — লেনদেন বলুন..."
+                }
             }
+
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
+
             override fun onEndOfSpeech() {
-                if (voiceStage == VoiceStage.LISTENING_COMMAND) {
-                    voiceStatusMessage = "কথা প্রসেস করা হচ্ছে..."
-                }
+                isRecognizerListening = false
             }
+
             override fun onError(error: Int) {
-                if (voiceStage == VoiceStage.LISTENING_COMMAND) {
-                    voiceStage = VoiceStage.OFF
-                }
-                voiceStatusMessage = "ভয়েস শোনা যায়নি। 'হিসাব চালু করো' বলে আবার চেষ্টা করুন।"
+                isRecognizerListening = false
+                // স্ট্যান্ডবাই অবস্থায় ওয়েক-কমান্ড না শোনা পর্যন্ত কোনো রেসপন্স বা বার্তা দেখাবে না
+                mainHandler.postDelayed({
+                    if (hasMicPermission && !isRecognizerListening) {
+                        startVoiceEngineLoop()
+                    }
+                }, 450L)
             }
+
             override fun onResults(results: Bundle?) {
-                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val best = matches?.firstOrNull()
+                isRecognizerListening = false
+                val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 if (!best.isNullOrBlank()) {
-                    heardTranscript = best
-                    val norm = normalizeBanglaDigits(best).lowercase(Locale.getDefault()).trim()
-                    if (norm.contains("হিসাব শেষ") || norm.contains("বন্ধ করো")) {
-                        endGlobalVoiceSession(speakClose = true)
+                    val norm = normalizeCommandText(best)
+
+                    // ১. হিসাব বন্ধ করার কমান্ড ("বন্ধ কর" / "হিসাব শেষ") -> শুধু হিসাব মোড বন্ধ হবে, ভয়েস এক্সেস চালু থাকবে
+                    if (matchesStopCommand(norm)) {
+                        pendingDraft = null
+                        heardTranscript = ""
+                        voiceStage = VoiceStage.STANDBY_ICON_ONLY
+                        val closeMsg = "হিসাব বন্ধ করা হয়েছে।"
+                        voiceStatusMessage = closeMsg
+                        speakBangla(closeMsg)
+                        mainHandler.postDelayed({
+                            if (hasMicPermission && !isRecognizerListening) {
+                                startVoiceEngineLoop()
+                            }
+                        }, 500L)
                         return
                     }
 
+                    // ২. স্ট্যান্ডবাই অবস্থায় থাকলে শুধুমাত্র ইউজার সেটিং এর ওয়েক-কমান্ড শুনলে একটিভ হবে
+                    if (voiceStage == VoiceStage.STANDBY_ICON_ONLY) {
+                        if (matchesWakeCommand(norm, wakeCommandSetting)) {
+                            heardTranscript = best
+                            pendingDraft = null
+                            voiceStage = VoiceStage.LISTENING_COMMAND
+                            val activeMsg = "হিসাব শুরু হয়েছে। কী হিসাব বলুন।"
+                            voiceStatusMessage = activeMsg
+                            speakBangla(activeMsg)
+                        }
+                        // ওয়েক-কমান্ড না হলে কোনো রেসপন্স করবে না, শুধু লিসেনিং লুপ চলতে থাকবে
+                        mainHandler.postDelayed({
+                            if (hasMicPermission && !isRecognizerListening) {
+                                startVoiceEngineLoop()
+                            }
+                        }, 300L)
+                        return
+                    }
+
+                    // ৩. হিসাব মোড সক্রিয় থাকলে কনফার্মেশন ও লেনদেন প্রসেস করবে
+                    heardTranscript = best
+
                     if (voiceStage == VoiceStage.CONFIRM_ADD_PARTY && pendingDraft != null) {
-                        val isYes = norm.contains("হ্যা") || norm.contains("হ্যাঁ") || norm.contains("ঠিক আছে") || norm.contains("যোগ করো") || norm.contains("সেভ করো") || norm.contains("কনফার্ম")
+                        val isYes = norm.contains("হ্যা") || norm.contains("হ্যাঁ") || norm.contains("ঠিক আছে") ||
+                            norm.contains("যোগ কর") || norm.contains("যোগ করো") || norm.contains("সেভ কর") ||
+                            norm.contains("সেভ করো") || norm.contains("কনফার্ম")
                         if (isYes) {
                             val draft = pendingDraft!!
                             ensurePartyOrSourceExists(draft.category, draft.partyOrSourceName)
                             commitDraftToLedger(draft)
                             val finalMsg = draft.finalSuccessMessage
                             pendingDraft = null
-                            voiceStage = VoiceStage.OFF
-                            voiceStatusMessage = finalMsg
+                            voiceStage = VoiceStage.LISTENING_COMMAND
+                            voiceStatusMessage = "$finalMsg পরের হিসাব বলুন বা 'বন্ধ কর' বলুন।"
                             speakBangla(finalMsg)
                             scope.launch { snackbarHostState.showSnackbar(finalMsg) }
                         } else {
                             pendingDraft = null
-                            voiceStage = VoiceStage.OFF
-                            val cancelMsg = "অপারেশন বাতিল করা হয়েছে।"
+                            voiceStage = VoiceStage.LISTENING_COMMAND
+                            val cancelMsg = "বাতিল করা হয়েছে। পরের হিসাব বলুন।"
                             voiceStatusMessage = cancelMsg
                             speakBangla(cancelMsg)
                         }
+                        mainHandler.postDelayed({
+                            if (hasMicPermission && !isRecognizerListening) {
+                                startVoiceEngineLoop()
+                            }
+                        }, 450L)
                         return
                     }
 
                     if (voiceStage == VoiceStage.CONFIRM_ENTRY && pendingDraft != null) {
-                        val isYes = norm.contains("হ্যা") || norm.contains("হ্যাঁ") || norm.contains("ঠিক আছে") || norm.contains("যোগ করো") || norm.contains("সেভ করো") || norm.contains("কনফার্ম")
+                        val isYes = norm.contains("হ্যা") || norm.contains("হ্যাঁ") || norm.contains("ঠিক আছে") ||
+                            norm.contains("যোগ কর") || norm.contains("যোগ করো") || norm.contains("সেভ কর") ||
+                            norm.contains("সেভ করো") || norm.contains("কনফার্ম")
                         val isCancel = norm.contains("না") || norm.contains("বাতিল")
                         if (isYes) {
                             val draft = pendingDraft!!
                             commitDraftToLedger(draft)
                             val finalMsg = draft.finalSuccessMessage
                             pendingDraft = null
-                            voiceStage = VoiceStage.OFF
-                            voiceStatusMessage = finalMsg
+                            voiceStage = VoiceStage.LISTENING_COMMAND
+                            voiceStatusMessage = "$finalMsg পরের হিসাব বলুন বা 'বন্ধ কর' বলুন।"
                             speakBangla(finalMsg)
                             scope.launch { snackbarHostState.showSnackbar(finalMsg) }
                         } else if (isCancel) {
                             pendingDraft = null
-                            voiceStage = VoiceStage.OFF
-                            val cancelMsg = "এন্ট্রি বাতিল করা হয়েছে।"
+                            voiceStage = VoiceStage.LISTENING_COMMAND
+                            val cancelMsg = "এন্ট্রি বাতিল করা হয়েছে। পরের হিসাব বলুন।"
                             voiceStatusMessage = cancelMsg
                             speakBangla(cancelMsg)
                         } else {
-                            val askAgain = "সেভ করার জন্য 'কনফার্ম', 'ঠিক আছে' বা 'সেভ করো' বলুন।"
+                            val askAgain = "সেভ করতে 'কনফার্ম', 'ঠিক আছে' বা 'সেভ করো' বলুন।"
                             voiceStatusMessage = askAgain
                             speakBangla(askAgain)
                         }
+                        mainHandler.postDelayed({
+                            if (hasMicPermission && !isRecognizerListening) {
+                                startVoiceEngineLoop()
+                            }
+                        }, 450L)
                         return
                     }
 
@@ -779,17 +929,13 @@ fun HisabAppRoot() {
                     )
 
                     if (draft.amount <= 0.0 || draft.category == VoiceCategory.UNKNOWN) {
-                        val err = "হিসাবের ধরন বা টাকার পরিমাণ স্পষ্ট নয়। আবার বলুন।"
-                        voiceStage = VoiceStage.OFF
+                        val err = "হিসাবের ধরন বা টাকা স্পষ্ট নয়। আবার বলুন।"
                         voiceStatusMessage = err
                         speakBangla(err)
-                        return
-                    }
-
-                    if (draft.isMissingParty) {
+                    } else if (draft.isMissingParty) {
                         pendingDraft = draft
                         voiceStage = VoiceStage.CONFIRM_ADD_PARTY
-                        val missingAsk = "${draft.partyOrSourceName} তালিকায় নেই। নতুন নাম হিসেবে যোগ করে ${draft.summaryForUser}"
+                        val missingAsk = "${draft.partyOrSourceName} তালিকায় নেই। নতুন নাম যোগ করে ${draft.summaryForUser}"
                         voiceStatusMessage = missingAsk
                         speakBangla(missingAsk)
                     } else {
@@ -798,11 +944,15 @@ fun HisabAppRoot() {
                         voiceStatusMessage = draft.summaryForUser
                         speakBangla(draft.summaryForUser)
                     }
-                } else {
-                    voiceStage = VoiceStage.OFF
-                    voiceStatusMessage = "কোনো কথা শোনা যায়নি।"
                 }
+
+                mainHandler.postDelayed({
+                    if (hasMicPermission && !isRecognizerListening) {
+                        startVoiceEngineLoop()
+                    }
+                }, 400L)
             }
+
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
@@ -810,32 +960,55 @@ fun HisabAppRoot() {
         try {
             recognizer.startListening(intent)
         } catch (_: Exception) {
-            voiceStage = VoiceStage.OFF
-            voiceStatusMessage = "ভয়েস রেকর্ডিং শুরু করা যায়নি।"
+            isRecognizerListening = false
         }
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        hasMicPermission = granted
         if (granted) {
-            beginListeningNow()
+            startVoiceEngineLoop()
         } else {
-            voiceStatusMessage = "ভয়েস ব্যবহারের জন্য মাইক্রোফোন অনুমতি দিন।"
+            scope.launch { snackbarHostState.showSnackbar("ভয়েস কমান্ডের জন্য মাইক্রোফোন অনুমতি দিন।") }
         }
     }
 
-    fun startGlobalVoiceSession() {
-        voiceStage = VoiceStage.LISTENING_COMMAND
-        voiceStatusMessage = "হিসাব এসিস্ট্যান্ট চালু হয়েছে। আপনার লেনদেনটি বলুন..."
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            beginListeningNow()
+    // অ্যাপ চলাকালীন ভয়েস পারমিশন নিয়ে স্ট্যান্ডবাই লিসেনার চালু রাখা
+    LaunchedEffect(hasMicPermission) {
+        if (hasMicPermission) {
+            startVoiceEngineLoop()
         } else {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun activateHisabByIconOrCommand() {
+        if (!hasMicPermission) {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        pendingDraft = null
+        heardTranscript = ""
+        voiceStage = VoiceStage.LISTENING_COMMAND
+        val msg = "হিসাব শুরু হয়েছে। আপনার হিসাব বলুন।"
+        voiceStatusMessage = msg
+        speakBangla(msg)
+        if (!isRecognizerListening) {
+            startVoiceEngineLoop()
+        }
+    }
+
+    fun deactivateHisabKeepVoiceAccess() {
+        pendingDraft = null
+        heardTranscript = ""
+        voiceStage = VoiceStage.STANDBY_ICON_ONLY
+        val msg = "হিসাব বন্ধ করা হয়েছে।"
+        voiceStatusMessage = msg
+        speakBangla(msg)
+        if (!isRecognizerListening && hasMicPermission) {
+            mainHandler.postDelayed({ startVoiceEngineLoop() }, 300L)
         }
     }
 
@@ -844,6 +1017,20 @@ fun HisabAppRoot() {
         previousRouteBeforeDetail = fromRoute
         currentRoute = AppRoute.PARTY_DETAIL
     }
+
+    fun openDetailByActivity(item: RecentActivityItem) {
+        if (item.linkedGroupKey != null && item.linkedCategoryLabel != null) {
+            val allGroups = incomeGroups + expenseGroups + shopDueGroups + loanGroups + receivableGroups
+            val found = allGroups.firstOrNull {
+                it.keyName == item.linkedGroupKey && it.categoryLabel == item.linkedCategoryLabel
+            }
+            if (found != null) {
+                openPartyDetail(found, AppRoute.HOME)
+            }
+        }
+    }
+
+    val isHisabActive = voiceStage != VoiceStage.STANDBY_ICON_ONLY
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -874,7 +1061,7 @@ fun HisabAppRoot() {
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "username : $username",
+                                text = "User ঃ $username",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = WhiteOnNavy,
@@ -904,21 +1091,15 @@ fun HisabAppRoot() {
         bottomBar = {
             if (currentRoute != AppRoute.PARTY_DETAIL) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    if (voiceStage != VoiceStage.OFF) {
-                        VoiceAssistantBox(
-                            voiceStage = voiceStage,
+                    AnimatedVisibility(
+                        visible = isHisabActive,
+                        enter = fadeIn(animationSpec = tween(240)) + expandVertically(animationSpec = tween(260, easing = FastOutSlowInEasing)),
+                        exit = fadeOut(animationSpec = tween(200)) + shrinkVertically(animationSpec = tween(220, easing = FastOutSlowInEasing))
+                    ) {
+                        ActiveVoicePanel(
                             heardTranscript = heardTranscript,
                             statusMessage = voiceStatusMessage,
                             pendingDraft = pendingDraft,
-                            onMicClick = {
-                                if (voiceStage == VoiceStage.LISTENING_COMMAND) {
-                                    speechRecognizer?.stopListening()
-                                    voiceStage = VoiceStage.OFF
-                                    voiceStatusMessage = "শোনা থামানো হয়েছে।"
-                                } else {
-                                    beginListeningNow()
-                                }
-                            },
                             onConfirmAddParty = {
                                 val draft = pendingDraft
                                 if (draft != null) {
@@ -926,8 +1107,7 @@ fun HisabAppRoot() {
                                     commitDraftToLedger(draft)
                                     val finalMsg = draft.finalSuccessMessage
                                     pendingDraft = null
-                                    voiceStage = VoiceStage.OFF
-                                    voiceStatusMessage = finalMsg
+                                    voiceStatusMessage = "$finalMsg পরের হিসাব বলুন বা 'বন্ধ কর' বলুন।"
                                     speakBangla(finalMsg)
                                     scope.launch { snackbarHostState.showSnackbar(finalMsg) }
                                 }
@@ -938,75 +1118,40 @@ fun HisabAppRoot() {
                                     commitDraftToLedger(draft)
                                     val finalMsg = draft.finalSuccessMessage
                                     pendingDraft = null
-                                    voiceStage = VoiceStage.OFF
-                                    voiceStatusMessage = finalMsg
+                                    voiceStatusMessage = "$finalMsg পরের হিসাব বলুন বা 'বন্ধ কর' বলুন।"
                                     speakBangla(finalMsg)
                                     scope.launch { snackbarHostState.showSnackbar(finalMsg) }
                                 }
                             },
                             onCancelVoiceAction = {
-                                speechRecognizer?.stopListening()
                                 pendingDraft = null
-                                voiceStage = VoiceStage.OFF
-                                val msg = "অপারেশন বাতিল করা হয়েছে।"
+                                val msg = "বাতিল করা হয়েছে। পরের হিসাব বলুন।"
                                 voiceStatusMessage = msg
                                 speakBangla(msg)
                             },
-                            onCloseBox = { endGlobalVoiceSession(speakClose = true) }
+                            onStopHisab = { deactivateHisabKeepVoiceAccess() }
                         )
                     }
 
-                    Surface(
-                        color = NavyHeaderColor.copy(alpha = 0.96f),
-                        contentColor = WhiteOnNavy,
-                        tonalElevation = 6.dp,
-                        modifier = Modifier.fillMaxWidth()
+                    // ডান পাশে শুধু আইকন (এক্টিভ/স্ট্যান্ডবাই অনুযায়ী এনিমেশনসহ)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 14.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (voiceStage != VoiceStage.OFF) Color(0xFFEF4444) else Color(0xFF10B981),
-                                    modifier = Modifier.size(14.dp)
-                                ) {}
-                                Text(
-                                    text = if (voiceStage != VoiceStage.OFF) "ভয়েস এসিস্ট্যান্ট সক্রিয়" : "ভয়েস এসিস্ট্যান্ট নিষ্ক্রিয়",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (voiceStage == VoiceStage.OFF) {
-                                    Button(
-                                        onClick = { startGlobalVoiceSession() },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = WhiteOnNavy)
-                                    ) {
-                                        Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("হিসাব চালু করো", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
+                        RightSideVoiceIconOnlyButton(
+                            isActive = isHisabActive,
+                            hasAccess = hasMicPermission,
+                            onClick = {
+                                if (isHisabActive) {
+                                    deactivateHisabKeepVoiceAccess()
                                 } else {
-                                    Button(
-                                        onClick = { endGlobalVoiceSession(speakClose = true) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444), contentColor = WhiteOnNavy)
-                                    ) {
-                                        Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("হিসাব শেষ", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
+                                    activateHisabByIconOrCommand()
                                 }
                             }
-                        }
+                        )
                     }
 
                     val navColors = NavigationBarItemDefaults.colors(
@@ -1068,13 +1213,15 @@ fun HisabAppRoot() {
             when (currentRoute) {
                 AppRoute.HOME -> {
                     HomeDashboardScreen(
-                        fullName = fullName,
+                        currentBalance = currentBalance,
                         totalIncome = totalIncome,
                         totalExpense = totalExpense,
                         totalShopDue = totalShopDue,
                         totalLoanDue = totalLoanDue,
                         totalReceivable = totalReceivable,
-                        onNavigate = { currentRoute = it }
+                        recentActivities = recentActivities,
+                        onNavigate = { currentRoute = it },
+                        onOpenActivityDetail = { openDetailByActivity(it) }
                     )
                 }
 
@@ -1156,6 +1303,7 @@ fun HisabAppRoot() {
                         phoneNumber = phoneNumber,
                         emailAddress = emailAddress,
                         birthDate = birthDate,
+                        wakeCommand = wakeCommandSetting,
                         profileBitmap = profileBitmap,
                         onPickPhoto = { uri ->
                             val saved = saveProfilePhoto(context, uri)
@@ -1169,13 +1317,14 @@ fun HisabAppRoot() {
                             profilePhotoPath = null
                             scope.launch { snackbarHostState.showSnackbar("ছবি সরানো হয়েছে") }
                         },
-                        onSaveProfile = { n, u, p, e, b ->
+                        onSaveProfile = { n, u, p, e, b, wakeCmd ->
                             fullName = n.trim().ifBlank { "ব্যবহারকারী" }
                             username = u.trim().ifBlank { "hisab_user" }
                             phoneNumber = p.trim()
                             emailAddress = e.trim()
                             birthDate = b.trim()
-                            scope.launch { snackbarHostState.showSnackbar("প্রোফাইল সেটিংস সংরক্ষণ করা হয়েছে") }
+                            wakeCommandSetting = wakeCmd.trim().ifBlank { "হিসাব শুরু কর" }
+                            scope.launch { snackbarHostState.showSnackbar("সেটিংস সংরক্ষণ করা হয়েছে") }
                         },
                         incomeSources = incomeSources,
                         expenseSources = expenseSources,
@@ -1212,24 +1361,76 @@ fun HisabAppRoot() {
 }
 
 @Composable
-private fun VoiceAssistantBox(
-    voiceStage: VoiceStage,
+private fun RightSideVoiceIconOnlyButton(
+    isActive: Boolean,
+    hasAccess: Boolean,
+    onClick: () -> Unit
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "voice_pulse")
+    val pulseScale by infiniteTransition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = if (isActive) 1.12f else 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse_scale"
+    )
+
+    val pressScale by animateFloatAsState(
+        targetValue = if (isActive) 1.06f else 1.0f,
+        animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
+        label = "press_scale"
+    )
+
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            isActive -> Color(0xFF15803D)
+            hasAccess -> NavyHeaderColor
+            else -> Color(0xFF475569)
+        },
+        animationSpec = tween(durationMillis = 280),
+        label = "icon_bg_color"
+    )
+
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = Color.White,
+        shadowElevation = if (isActive) 8.dp else 4.dp,
+        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.85f)),
+        modifier = Modifier
+            .size(48.dp)
+            .scale(pressScale * (if (isActive) pulseScale else 1.0f))
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = if (hasAccess) Icons.Filled.Mic else Icons.Filled.MicOff,
+                contentDescription = "ভয়েস এসিস্ট্যান্ট আইকন",
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveVoicePanel(
     heardTranscript: String,
     statusMessage: String,
     pendingDraft: VoiceDraft?,
-    onMicClick: () -> Unit,
     onConfirmAddParty: () -> Unit,
     onConfirmEntry: () -> Unit,
     onCancelVoiceAction: () -> Unit,
-    onCloseBox: () -> Unit
+    onStopHisab: () -> Unit
 ) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFF4F6FF)),
-        border = BorderStroke(1.5.dp, NavyHeaderColor),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFF2FBF5)),
+        border = BorderStroke(1.5.dp, BalanceGreenDark),
         elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
     ) {
         Column(
@@ -1250,24 +1451,25 @@ private fun VoiceAssistantBox(
                     Icon(
                         imageVector = Icons.Filled.Mic,
                         contentDescription = null,
-                        tint = NavyHeaderColor,
+                        tint = BalanceGreenDark,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "ভয়েস এসিস্ট্যান্ট",
-                        fontSize = 14.sp,
+                        text = "হিসাব চালু আছে",
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = NavyHeaderColor
+                        color = BalanceGreenDark
                     )
                 }
+
                 IconButton(
-                    onClick = onCloseBox,
+                    onClick = onStopHisab,
                     modifier = Modifier.size(28.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "বন্ধ করুন",
-                        tint = NavyHeaderColor,
+                        imageVector = Icons.Filled.Stop,
+                        contentDescription = "বন্ধ কর",
+                        tint = ExpenseRedDark,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1289,58 +1491,543 @@ private fun VoiceAssistantBox(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = onMicClick,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NavyHeaderColor,
-                        contentColor = WhiteOnNavy
-                    ),
-                    modifier = Modifier.weight(1f)
+            if (pendingDraft != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = if (voiceStage == VoiceStage.LISTENING_COMMAND) Icons.Filled.Stop else Icons.Filled.Mic,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (voiceStage == VoiceStage.LISTENING_COMMAND) "শোনা থামান" else "কথা বলুন",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                if (voiceStage == VoiceStage.CONFIRM_ADD_PARTY && pendingDraft != null) {
                     Button(
-                        onClick = onConfirmAddParty,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF15803D))
+                        onClick = {
+                            if (pendingDraft.isMissingParty) onConfirmAddParty() else onConfirmEntry()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = BalanceGreenDark),
+                        modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("সেভ করো", fontSize = 12.sp)
-                    }
-                    OutlinedButton(onClick = onCancelVoiceAction) {
-                        Text("বাতিল", fontSize = 12.sp)
-                    }
-                } else if (voiceStage == VoiceStage.CONFIRM_ENTRY && pendingDraft != null) {
-                    Button(
-                        onClick = onConfirmEntry,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF15803D))
-                    ) {
-                        Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("ঠিক আছে", fontSize = 12.sp)
+                        Text("কনফার্ম / সেভ", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(onClick = onCancelVoiceAction) {
                         Text("বাতিল", fontSize = 12.sp)
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeDashboardScreen(
+    currentBalance: Double,
+    totalIncome: Double,
+    totalExpense: Double,
+    totalShopDue: Double,
+    totalLoanDue: Double,
+    totalReceivable: Double,
+    recentActivities: List<RecentActivityItem>,
+    onNavigate: (AppRoute) -> Unit,
+    onOpenActivityDetail: (RecentActivityItem) -> Unit
+) {
+    var currentPage by remember { mutableIntStateOf(0) }
+    val pageSize = 10
+    val totalPages = maxOf(1, ceil(recentActivities.size.toDouble() / pageSize).toInt())
+    if (currentPage >= totalPages) currentPage = totalPages - 1
+    val pagedActivities = recentActivities.drop(currentPage * pageSize).take(pageSize)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            OverviewSummaryCard(
+                currentBalance = currentBalance,
+                totalIncome = totalIncome,
+                totalExpense = totalExpense,
+                totalShopDue = totalShopDue,
+                totalLoanDue = totalLoanDue,
+                totalReceivable = totalReceivable,
+                onIncomeClick = { onNavigate(AppRoute.INCOME) },
+                onExpenseClick = { onNavigate(AppRoute.EXPENSE) },
+                onShopDueClick = { onNavigate(AppRoute.TRANSACTION) },
+                onLoanClick = { onNavigate(AppRoute.TRANSACTION) },
+                onReceivableClick = { onNavigate(AppRoute.TRANSACTION) }
+            )
+        }
+
+        item {
+            Text(
+                text = "সাম্প্রতিক হিসাব",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = NavyHeaderColor,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+
+        if (pagedActivities.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Text(
+                        text = "এখনো কোনো সাম্প্রতিক হিসাব যুক্ত করা হয়নি।",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        } else {
+            items(pagedActivities, key = { it.id }) { item ->
+                RecentActivityRowCard(
+                    item = item,
+                    onClick = { onOpenActivityDetail(item) }
+                )
+            }
+        }
+
+        if (recentActivities.size > pageSize) {
+            item {
+                PaginationBar(
+                    currentPage = currentPage,
+                    totalPages = totalPages,
+                    onPrev = { if (currentPage > 0) currentPage-- },
+                    onNext = { if (currentPage < totalPages - 1) currentPage++ }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewSummaryCard(
+    currentBalance: Double,
+    totalIncome: Double,
+    totalExpense: Double,
+    totalShopDue: Double,
+    totalLoanDue: Double,
+    totalReceivable: Double,
+    onIncomeClick: () -> Unit,
+    onExpenseClick: () -> Unit,
+    onShopDueClick: () -> Unit,
+    onLoanClick: () -> Unit,
+    onReceivableClick: () -> Unit
+) {
+    val cardBg = Brush.verticalGradient(
+        colors = listOf(
+            Color(0xFFEAFBF0),
+            Color(0xFFF6FDF8),
+            Color(0xFFE5F8EB)
+        )
+    )
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        border = BorderStroke(1.dp, Color(0xFFC8EBD3)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(cardBg)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(BalanceGreenSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AccountBalanceWallet,
+                        contentDescription = null,
+                        tint = BalanceGreenDark,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+                VerticalDivider(
+                    modifier = Modifier.height(52.dp),
+                    thickness = 1.dp,
+                    color = Color(0xFFB7DEC4)
+                )
+                Spacer(modifier = Modifier.width(14.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "বর্তমান ব্যালেন্স",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = BalanceGreenDark
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = formatTk(currentBalance),
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = BalanceGreenDark,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onIncomeClick)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(BalanceGreenSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                            contentDescription = null,
+                            tint = BalanceGreenDark,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "মোট আয়",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = BalanceGreenDark,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = formatTk(totalIncome),
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = BalanceGreenDark,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onExpenseClick)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(ExpenseRedSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.TrendingDown,
+                            contentDescription = null,
+                            tint = ExpenseRedDark,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "মোট ব্যয়",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = ExpenseRedDark,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = formatTk(totalExpense),
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = ExpenseRedDark,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                HorizontalDivider(
+                    modifier = Modifier.weight(1f),
+                    thickness = 1.dp,
+                    color = Color(0xFFCCEBD6)
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xFFD9F5E3)
+                ) {
+                    Text(
+                        text = "লেনদেনের অবস্থা",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = BalanceGreenDark,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                    )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.weight(1f),
+                    thickness = 1.dp,
+                    color = Color(0xFFCCEBD6)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onShopDueClick)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Storefront,
+                            contentDescription = null,
+                            tint = ShopAmberDark,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "দোকানের বাকি",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ShopAmberDark,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = formatTk(totalShopDue),
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = ShopAmberDark,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                VerticalDivider(
+                    modifier = Modifier.height(48.dp),
+                    thickness = 1.dp,
+                    color = Color(0xFFCCEBD6)
+                )
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onLoanClick)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Savings,
+                            contentDescription = null,
+                            tint = ExpenseRedDark,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "ঋণ",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ExpenseRedDark,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = formatTk(totalLoanDue),
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = ExpenseRedDark,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                VerticalDivider(
+                    modifier = Modifier.height(48.dp),
+                    thickness = 1.dp,
+                    color = Color(0xFFCCEBD6)
+                )
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onReceivableClick)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        HandCoinMark(
+                            tint = ReceivableTealDark,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "আমি পাবো",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ReceivableTealDark,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = formatTk(totalReceivable),
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = ReceivableTealDark,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HandCoinMark(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val handPath = Path().apply {
+            moveTo(w * 0.10f, h * 0.72f)
+            lineTo(w * 0.34f, h * 0.64f)
+            lineTo(w * 0.68f, h * 0.68f)
+            lineTo(w * 0.90f, h * 0.58f)
+            lineTo(w * 0.85f, h * 0.74f)
+            lineTo(w * 0.56f, h * 0.88f)
+            lineTo(w * 0.10f, h * 0.84f)
+            close()
+        }
+        drawPath(path = handPath, color = tint)
+
+        val coinCenter = Offset(w * 0.50f, h * 0.30f)
+        val coinRadius = w * 0.18f
+        drawCircle(
+            color = tint,
+            radius = coinRadius,
+            center = coinCenter,
+            style = Stroke(width = w * 0.08f)
+        )
+        drawLine(
+            color = tint,
+            start = Offset(coinCenter.x, coinCenter.y - coinRadius * 0.75f),
+            end = Offset(coinCenter.x, coinCenter.y + coinRadius * 0.75f),
+            strokeWidth = w * 0.07f,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(coinCenter.x - coinRadius * 0.55f, coinCenter.y - coinRadius * 0.2f),
+            end = Offset(coinCenter.x + coinRadius * 0.55f, coinCenter.y - coinRadius * 0.2f),
+            strokeWidth = w * 0.06f,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
+private fun RecentActivityRowCard(
+    item: RecentActivityItem,
+    onClick: () -> Unit
+) {
+    val amountColor = if (item.isPositive) BalanceGreenDark else ExpenseRedDark
+    val hasDetail = item.linkedGroupKey != null && item.linkedCategoryLabel != null
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (hasDetail) Modifier.clickable(onClick = onClick) else Modifier),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${item.subtitle} • ${item.date}",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = item.amountText,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = amountColor,
+                maxLines = 1
+            )
         }
     }
 }
@@ -1373,225 +2060,6 @@ private fun HeaderProfileAvatar(
                 contentDescription = "প্রোফাইল",
                 tint = NavyHeaderColor,
                 modifier = Modifier.size(size * 0.62f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun HomeDashboardScreen(
-    fullName: String,
-    totalIncome: Double,
-    totalExpense: Double,
-    totalShopDue: Double,
-    totalLoanDue: Double,
-    totalReceivable: Double,
-    onNavigate: (AppRoute) -> Unit
-) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Text(
-                text = "হিসাবের সারসংক্ষেপ — $fullName",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = NavyHeaderColor
-            )
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                DesignSummaryCard(
-                    title = "মোট আয়",
-                    amountText = formatTk(totalIncome),
-                    accentColor = Color(0xFF15803D),
-                    containerColor = Color(0xFFDCFCE7),
-                    icon = Icons.Filled.AccountBalanceWallet,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onNavigate(AppRoute.INCOME) }
-                )
-                DesignSummaryCard(
-                    title = "মোট ব্যয়",
-                    amountText = formatTk(totalExpense),
-                    accentColor = Color(0xFFB91C1C),
-                    containerColor = Color(0xFFFEE2E2),
-                    icon = Icons.Filled.RemoveCircleOutline,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onNavigate(AppRoute.EXPENSE) }
-                )
-            }
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                DesignSummaryCard(
-                    title = "দোকানে বাকি",
-                    amountText = formatTk(totalShopDue),
-                    accentColor = Color(0xFFB45309),
-                    containerColor = Color(0xFFFEF3C7),
-                    icon = Icons.Filled.Storefront,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onNavigate(AppRoute.TRANSACTION) }
-                )
-
-                Card(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(116.dp)
-                        .clickable { onNavigate(AppRoute.TRANSACTION) },
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFE0E7FF)),
-                    border = BorderStroke(1.dp, Color(0xFFC7D2FE))
-                ) {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.SwapHoriz,
-                                contentDescription = null,
-                                tint = Color(0xFF1D4ED8),
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "লেনদেন",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF1E3A8A),
-                                maxLines = 1
-                            )
-                        }
-                        HorizontalDivider(color = Color(0xFFA5B4FC), thickness = 1.dp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = "ঋণ",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFF991B1B),
-                                    maxLines = 1
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = formatTk(totalLoanDue),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF7F1D1D),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            VerticalDivider(color = Color(0xFFA5B4FC), thickness = 1.dp)
-
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = "আমি পাবো",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFF065F46),
-                                    maxLines = 1
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = formatTk(totalReceivable),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF064E3B),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DesignSummaryCard(
-    title: String,
-    amountText: String,
-    accentColor: Color,
-    containerColor: Color,
-    icon: ImageVector,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        modifier = modifier.height(116.dp),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = containerColor),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.25f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = title,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = accentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Text(
-                text = amountText,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -2074,7 +2542,7 @@ private fun GroupedSummaryRowCard(
     group: GroupedEntry,
     onClick: () -> Unit
 ) {
-    val statusColor = if (group.isPositive) Color(0xFF15803D) else Color(0xFFB91C1C)
+    val statusColor = if (group.isPositive) BalanceGreenDark else ExpenseRedDark
 
     Card(
         modifier = Modifier
@@ -2248,10 +2716,11 @@ private fun SettingsManagementScreen(
     phoneNumber: String,
     emailAddress: String,
     birthDate: String,
+    wakeCommand: String,
     profileBitmap: ImageBitmap?,
     onPickPhoto: (Uri) -> Unit,
     onRemovePhoto: () -> Unit,
-    onSaveProfile: (name: String, user: String, phone: String, email: String, dob: String) -> Unit,
+    onSaveProfile: (name: String, user: String, phone: String, email: String, dob: String, wakeCmd: String) -> Unit,
     incomeSources: List<String>,
     expenseSources: List<String>,
     shopNames: List<String>,
@@ -2269,6 +2738,7 @@ private fun SettingsManagementScreen(
     var phoneInput by remember(phoneNumber) { mutableStateOf(phoneNumber) }
     var emailInput by remember(emailAddress) { mutableStateOf(emailAddress) }
     var dobInput by remember(birthDate) { mutableStateOf(birthDate) }
+    var wakeCmdInput by remember(wakeCommand) { mutableStateOf(wakeCommand) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -2291,7 +2761,7 @@ private fun SettingsManagementScreen(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(text = "প্রোফাইল সেটিংস", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = NavyHeaderColor)
+                    Text(text = "প্রোফাইল ও ভয়েস সেটিংস", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = NavyHeaderColor)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         HeaderProfileAvatar(bitmap = profileBitmap, size = 64.dp, onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2315,13 +2785,14 @@ private fun SettingsManagementScreen(
                     OutlinedTextField(value = phoneInput, onValueChange = { phoneInput = it }, label = { Text("ফোন নাম্বার") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = emailInput, onValueChange = { emailInput = it }, label = { Text("ইমেইল") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = dobInput, onValueChange = { dobInput = it }, label = { Text("জন্মতারিখ (যেমন: 01/01/1995)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = wakeCmdInput, onValueChange = { wakeCmdInput = it }, label = { Text("চালু করার ভয়েস কমান্ড (ডিফল্ট: হিসাব শুরু কর)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
                     Button(
-                        onClick = { onSaveProfile(nameInput, usernameInput, phoneInput, emailInput, dobInput) },
+                        onClick = { onSaveProfile(nameInput, usernameInput, phoneInput, emailInput, dobInput, wakeCmdInput) },
                         colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy),
                         modifier = Modifier.fillMaxWidth().height(46.dp)
                     ) {
-                        Text("প্রোফাইল সংরক্ষণ করুন", fontWeight = FontWeight.Bold)
+                        Text("সেটিংস সংরক্ষণ করুন", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -2360,7 +2831,13 @@ private fun SettingsManagementScreen(
 
 @Composable
 private fun CommaListWithCheckedDropdownBox(
-    sectionTitle: String, commaListLabel: String, dropdownLabel: String, customInputLabel: String, items: List<String>, onAddItem: (String) -> Unit, wrapInCard: Boolean = true
+    sectionTitle: String,
+    commaListLabel: String,
+    dropdownLabel: String,
+    customInputLabel: String,
+    items: List<String>,
+    onAddItem: (String) -> Unit,
+    wrapInCard: Boolean = true
 ) {
     var showSelectorPanel by remember { mutableStateOf(false) }
     var dropdownExpanded by remember { mutableStateOf(false) }
@@ -2372,45 +2849,112 @@ private fun CommaListWithCheckedDropdownBox(
 
     val contentBlock: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(text = sectionTitle, fontSize = if (wrapInCard) 15.sp else 13.sp, fontWeight = FontWeight.Bold, color = NavyHeaderColor)
-            Text(text = "$commaListLabel $commaFormatted", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Button(onClick = { showSelectorPanel = !showSelectorPanel; duplicateWarning = null }, colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy)) {
+            Text(
+                text = sectionTitle,
+                fontSize = if (wrapInCard) 15.sp else 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = NavyHeaderColor
+            )
+            Text(
+                text = "$commaListLabel $commaFormatted",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Button(
+                onClick = {
+                    showSelectorPanel = !showSelectorPanel
+                    duplicateWarning = null
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy)
+            ) {
                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("যোগ করুন", fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
             if (showSelectorPanel) {
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(value = selectedFromDropdown, onValueChange = {}, readOnly = true, label = { Text(dropdownLabel) }, trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = null) }, modifier = Modifier.fillMaxWidth())
-                    Box(modifier = Modifier.matchParentSize().clickable { dropdownExpanded = true })
-                    DropdownMenu(expanded = dropdownExpanded, onDismissRequest = { dropdownExpanded = false }, modifier = Modifier.fillMaxWidth(0.9f)) {
+                    OutlinedTextField(
+                        value = selectedFromDropdown,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text(dropdownLabel) },
+                        trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = null) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clickable { dropdownExpanded = true }
+                    )
+                    DropdownMenu(
+                        expanded = dropdownExpanded,
+                        onDismissRequest = { dropdownExpanded = false },
+                        modifier = Modifier.fillMaxWidth(0.9f)
+                    ) {
                         items.forEach { entry ->
-                            DropdownMenuItem(leadingIcon = { Checkbox(checked = true, onCheckedChange = null) }, text = { Text(text = "$entry (যুক্ত আছে)", color = MaterialTheme.colorScheme.onSurfaceVariant) }, onClick = { selectedFromDropdown = entry; dropdownExpanded = false; duplicateWarning = "'$entry' ইতিপূর্বে যুক্ত আছে।" })
+                            DropdownMenuItem(
+                                leadingIcon = { Checkbox(checked = true, onCheckedChange = null) },
+                                text = { Text(text = "$entry (যুক্ত আছে)", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                                onClick = {
+                                    selectedFromDropdown = entry
+                                    dropdownExpanded = false
+                                    duplicateWarning = "'$entry' ইতিপূর্বে যুক্ত আছে।"
+                                }
+                            )
                         }
                     }
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = customInput, onValueChange = { customInput = it; duplicateWarning = null }, label = { Text(customInputLabel) }, singleLine = true, modifier = Modifier.weight(1f))
-                    Button(onClick = {
-                        val clean = customInput.trim()
-                        if (clean.isNotEmpty() && items.none { it.equals(clean, ignoreCase = true) }) {
-                            onAddItem(clean); selectedFromDropdown = clean; customInput = ""; duplicateWarning = null
-                        } else if (items.any { it.equals(clean, ignoreCase = true) }) {
-                            duplicateWarning = "'$clean' ইতিপূর্বে যুক্ত আছে।"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = customInput,
+                        onValueChange = {
+                            customInput = it
+                            duplicateWarning = null
+                        },
+                        label = { Text(customInputLabel) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            val clean = customInput.trim()
+                            if (clean.isNotEmpty() && items.none { it.equals(clean, ignoreCase = true) }) {
+                                onAddItem(clean)
+                                selectedFromDropdown = clean
+                                customInput = ""
+                                duplicateWarning = null
+                            } else if (clean.isNotEmpty() && items.any { it.equals(clean, ignoreCase = true) }) {
+                                duplicateWarning = "'$clean' ইতিপূর্বে যুক্ত আছে।"
+                            }
                         }
-                    }) {
+                    ) {
                         Text("যুক্ত করুন", fontSize = 12.sp)
                     }
                 }
                 if (duplicateWarning != null) {
-                    Text(text = duplicateWarning!!, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = duplicateWarning!!,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
         }
     }
 
     if (wrapInCard) {
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) { Box(modifier = Modifier.padding(12.dp)) { contentBlock() } }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            Box(modifier = Modifier.padding(12.dp)) { contentBlock() }
+        }
     } else {
         contentBlock()
     }
@@ -2418,16 +2962,52 @@ private fun CommaListWithCheckedDropdownBox(
 
 @Composable
 private fun DropdownWithAddOption(
-    label: String, items: List<String>, selectedItem: String, addOptionText: String, onSelectItem: (String) -> Unit, onClickAddOption: () -> Unit
+    label: String,
+    items: List<String>,
+    selectedItem: String,
+    addOptionText: String,
+    onSelectItem: (String) -> Unit,
+    onClickAddOption: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = Modifier.fillMaxWidth()) {
-        OutlinedTextField(value = selectedItem, onValueChange = {}, readOnly = true, label = { Text(label) }, placeholder = { Text("নির্বাচন করুন") }, trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = null) }, modifier = Modifier.fillMaxWidth())
-        Box(modifier = Modifier.matchParentSize().clickable { expanded = true })
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.fillMaxWidth(0.9f)) {
-            items.forEach { item -> DropdownMenuItem(text = { Text(item) }, onClick = { onSelectItem(item); expanded = false }) }
+        OutlinedTextField(
+            value = selectedItem,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(label) },
+            placeholder = { Text("নির্বাচন করুন") },
+            trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clickable { expanded = true }
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.fillMaxWidth(0.9f)
+        ) {
+            items.forEach { item ->
+                DropdownMenuItem(
+                    text = { Text(item) },
+                    onClick = {
+                        onSelectItem(item)
+                        expanded = false
+                    }
+                )
+            }
             HorizontalDivider()
-            DropdownMenuItem(leadingIcon = { Icon(imageVector = Icons.Filled.Add, contentDescription = null, tint = NavyHeaderColor) }, text = { Text(text = addOptionText, fontWeight = FontWeight.Bold, color = NavyHeaderColor) }, onClick = { expanded = false; onClickAddOption() })
+            DropdownMenuItem(
+                leadingIcon = { Icon(imageVector = Icons.Filled.Add, contentDescription = null, tint = NavyHeaderColor) },
+                text = { Text(text = addOptionText, fontWeight = FontWeight.Bold, color = NavyHeaderColor) },
+                onClick = {
+                    expanded = false
+                    onClickAddOption()
+                }
+            )
         }
     }
 }
