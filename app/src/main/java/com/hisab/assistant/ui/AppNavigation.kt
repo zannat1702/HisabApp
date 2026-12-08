@@ -138,7 +138,7 @@ private data class LedgerRecord(
     val note: String = ""
 )
 
-private fun todayBanglaOrIso(): String {
+private fun currentDateFormatted(): String {
     return SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date())
 }
 
@@ -151,21 +151,21 @@ private fun formatTk(value: Double): String {
     return "৳$clean"
 }
 
-private fun savePickedImageToInternalStorage(context: Context, uri: Uri): String? {
+private fun saveProfilePhoto(context: Context, uri: Uri): String? {
     return try {
         val input = context.contentResolver.openInputStream(uri) ?: return null
-        val outFile = File(context.filesDir, "profile_avatar.jpg")
-        FileOutputStream(outFile).use { output ->
-            input.copyTo(output)
+        val file = File(context.filesDir, "user_profile_photo.jpg")
+        FileOutputStream(file).use { out ->
+            input.copyTo(out)
         }
         input.close()
-        outFile.absolutePath
+        file.absolutePath
     } catch (_: Exception) {
         null
     }
 }
 
-private fun loadImageBitmapFromPath(path: String?): ImageBitmap? {
+private fun loadProfilePhoto(path: String?): ImageBitmap? {
     if (path.isNullOrBlank()) return null
     return try {
         val file = File(path)
@@ -186,15 +186,15 @@ fun HisabAppRoot() {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    // প্রোফাইল ও সেটিংস স্টেট
+    // পূর্বের সেটিংস স্টেট + প্রোফাইল ছবি
     var userName by remember { mutableStateOf("ব্যবহারকারী") }
-    var profileImagePath by remember {
+    var profilePhotoPath by remember {
         mutableStateOf<String?>(
-            File(context.filesDir, "profile_avatar.jpg").takeIf { it.exists() }?.absolutePath
+            File(context.filesDir, "user_profile_photo.jpg").takeIf { it.exists() }?.absolutePath
         )
     }
-    val profileBitmap = remember(profileImagePath) {
-        loadImageBitmapFromPath(profileImagePath)
+    val profileBitmap = remember(profilePhotoPath) {
+        loadProfilePhoto(profilePhotoPath)
     }
 
     val occupationList = remember {
@@ -202,7 +202,7 @@ fun HisabAppRoot() {
     }
     var selectedOccupation by remember { mutableStateOf(occupationList.first()) }
 
-    // আয় ও ব্যয়ের উৎসের তালিকা
+    // আয় ও ব্যয়ের উৎস ড্রপডাউন লিস্ট
     val incomeSources = remember {
         mutableStateListOf("বিক্রয়", "বেতন", "কমিশন", "ভাড়া", "অন্যান্য আয়")
     }
@@ -210,7 +210,7 @@ fun HisabAppRoot() {
         mutableStateListOf("খাবার", "যাতায়াত", "দোকান ভাড়া", "বিদ্যুৎ বিল", "পণ্য ক্রয়")
     }
 
-    // দোকানের বাকি, ঋণ, আমি পাবো-এর নামের তালিকা
+    // লেনদেনের ৩ ধরন: দোকানের বাকি, ঋণ, আমি পাবো
     val shopNames = remember {
         mutableStateListOf("বিসমিল্লাহ স্টোর", "মদিনা ট্রেডার্স", "ভাই ভাই এন্টারপ্রাইজ")
     }
@@ -221,7 +221,7 @@ fun HisabAppRoot() {
         mutableStateListOf("সুমন", "জাহিদ", "নাসির")
     }
 
-    // হিসাবের মূল স্টেট
+    // মোট হিসাব ও তালিকা স্টেট
     var totalIncome by remember { mutableStateOf(0.0) }
     var totalExpense by remember { mutableStateOf(0.0) }
     var totalShopDue by remember { mutableStateOf(0.0) }
@@ -234,8 +234,7 @@ fun HisabAppRoot() {
 
     fun getCurrentBalanceFor(kind: LedgerKind, name: String): Double {
         if (name.isBlank()) return 0.0
-        val lastRecord = ledgerRecords.lastOrNull { it.kind == kind && it.partyName == name }
-        return lastRecord?.finalTotal ?: 0.0
+        return ledgerRecords.lastOrNull { it.kind == kind && it.partyName == name }?.finalTotal ?: 0.0
     }
 
     fun openLedgerListFrom(fromRoute: AppRoute) {
@@ -292,12 +291,12 @@ fun HisabAppRoot() {
         },
         bottomBar = {
             if (currentRoute != AppRoute.LEDGER_LIST) {
-                val itemColors = NavigationBarItemDefaults.colors(
+                val navColors = NavigationBarItemDefaults.colors(
                     selectedIconColor = DarkGreenText,
                     selectedTextColor = DarkGreenText,
                     indicatorColor = LightGreenIndicator,
-                    unselectedIconColor = DarkGreenText.copy(alpha = 0.7f),
-                    unselectedTextColor = DarkGreenText.copy(alpha = 0.7f)
+                    unselectedIconColor = DarkGreenText.copy(alpha = 0.72f),
+                    unselectedTextColor = DarkGreenText.copy(alpha = 0.72f)
                 )
                 NavigationBar(
                     containerColor = LightGreenHeaderFooter,
@@ -308,35 +307,35 @@ fun HisabAppRoot() {
                         onClick = { currentRoute = AppRoute.HOME },
                         icon = { Icon(Icons.Filled.Home, contentDescription = null) },
                         label = { Text("হোমপেজ", maxLines = 1) },
-                        colors = itemColors
+                        colors = navColors
                     )
                     NavigationBarItem(
                         selected = currentRoute == AppRoute.INCOME,
                         onClick = { currentRoute = AppRoute.INCOME },
                         icon = { Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null) },
                         label = { Text("আয়", maxLines = 1) },
-                        colors = itemColors
+                        colors = navColors
                     )
                     NavigationBarItem(
                         selected = currentRoute == AppRoute.EXPENSE,
                         onClick = { currentRoute = AppRoute.EXPENSE },
                         icon = { Icon(Icons.Filled.RemoveCircleOutline, contentDescription = null) },
                         label = { Text("ব্যয়", maxLines = 1) },
-                        colors = itemColors
+                        colors = navColors
                     )
                     NavigationBarItem(
                         selected = currentRoute == AppRoute.TRANSACTION,
                         onClick = { currentRoute = AppRoute.TRANSACTION },
                         icon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null) },
                         label = { Text("লেনদেন", maxLines = 1) },
-                        colors = itemColors
+                        colors = navColors
                     )
                     NavigationBarItem(
                         selected = currentRoute == AppRoute.SETTINGS,
                         onClick = { currentRoute = AppRoute.SETTINGS },
                         icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
                         label = { Text("সেটিংস", maxLines = 1) },
-                        colors = itemColors
+                        colors = navColors
                     )
                 }
             }
@@ -368,22 +367,25 @@ fun HisabAppRoot() {
                         isIncome = true,
                         sources = incomeSources,
                         onAddSource = { newSrc ->
-                            if (newSrc.isNotBlank() && !incomeSources.contains(newSrc.trim())) {
-                                incomeSources.add(newSrc.trim())
+                            val clean = newSrc.trim()
+                            if (clean.isNotEmpty() && !incomeSources.contains(clean)) {
+                                incomeSources.add(clean)
                             }
                         },
                         onSaveEntry = { source, amount, note ->
                             totalIncome += amount
-                            val entry = RecentEntry(
-                                id = nextId++,
-                                title = source,
-                                subtitle = if (note.isNotBlank()) note else "আয় যুক্ত হয়েছে",
-                                amount = amount,
-                                tag = "আয়",
-                                isPositive = true,
-                                date = todayBanglaOrIso()
+                            recentEntries.add(
+                                0,
+                                RecentEntry(
+                                    id = nextId++,
+                                    title = source,
+                                    subtitle = if (note.isNotBlank()) note else "আয় যুক্ত হয়েছে",
+                                    amount = amount,
+                                    tag = "আয়",
+                                    isPositive = true,
+                                    date = currentDateFormatted()
+                                )
                             )
-                            recentEntries.add(0, entry)
                             scope.launch {
                                 snackbarHostState.showSnackbar("আয় সংরক্ষণ করা হয়েছে (${formatTk(amount)})")
                             }
@@ -396,22 +398,25 @@ fun HisabAppRoot() {
                         isIncome = false,
                         sources = expenseSources,
                         onAddSource = { newSrc ->
-                            if (newSrc.isNotBlank() && !expenseSources.contains(newSrc.trim())) {
-                                expenseSources.add(newSrc.trim())
+                            val clean = newSrc.trim()
+                            if (clean.isNotEmpty() && !expenseSources.contains(clean)) {
+                                expenseSources.add(clean)
                             }
                         },
                         onSaveEntry = { source, amount, note ->
                             totalExpense += amount
-                            val entry = RecentEntry(
-                                id = nextId++,
-                                title = source,
-                                subtitle = if (note.isNotBlank()) note else "ব্যয় যুক্ত হয়েছে",
-                                amount = amount,
-                                tag = "ব্যয়",
-                                isPositive = false,
-                                date = todayBanglaOrIso()
+                            recentEntries.add(
+                                0,
+                                RecentEntry(
+                                    id = nextId++,
+                                    title = source,
+                                    subtitle = if (note.isNotBlank()) note else "ব্যয় যুক্ত হয়েছে",
+                                    amount = amount,
+                                    tag = "ব্যয়",
+                                    isPositive = false,
+                                    date = currentDateFormatted()
+                                )
                             )
-                            recentEntries.add(0, entry)
                             scope.launch {
                                 snackbarHostState.showSnackbar("ব্যয় সংরক্ষণ করা হয়েছে (${formatTk(amount)})")
                             }
@@ -498,9 +503,9 @@ fun HisabAppRoot() {
                                     date = date
                                 )
                             )
-                            val labelTotal = if (kind == LedgerKind.LOAN) "মোট পাবে" else "মোট পাবো"
+                            val totalLabel = if (kind == LedgerKind.LOAN) "মোট পাবে" else "মোট পাবো"
                             scope.launch {
-                                snackbarHostState.showSnackbar("$personName-এর $labelTotal: ${formatTk(finalAmount)}")
+                                snackbarHostState.showSnackbar("$personName-এর $totalLabel: ${formatTk(finalAmount)}")
                             }
                         }
                     )
@@ -511,27 +516,19 @@ fun HisabAppRoot() {
                         userName = userName,
                         onNameChange = { userName = it },
                         profileBitmap = profileBitmap,
-                        onPickImage = { uri ->
-                            val savedPath = savePickedImageToInternalStorage(context, uri)
-                            if (savedPath != null) {
-                                profileImagePath = savedPath
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("ছবি যুক্ত করা হয়েছে")
-                                }
+                        onPickPhoto = { uri ->
+                            val saved = saveProfilePhoto(context, uri)
+                            if (saved != null) {
+                                profilePhotoPath = saved
+                                scope.launch { snackbarHostState.showSnackbar("ছবি যুক্ত করা হয়েছে") }
                             } else {
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("ছবি লোড করা যায়নি")
-                                }
+                                scope.launch { snackbarHostState.showSnackbar("ছবি লোড করা যায়নি") }
                             }
                         },
-                        onRemoveImage = {
-                            profileImagePath?.let { path ->
-                                runCatching { File(path).delete() }
-                            }
-                            profileImagePath = null
-                            scope.launch {
-                                snackbarHostState.showSnackbar("ছবি সরানো হয়েছে")
-                            }
+                        onRemovePhoto = {
+                            profilePhotoPath?.let { path -> runCatching { File(path).delete() } }
+                            profilePhotoPath = null
+                            scope.launch { snackbarHostState.showSnackbar("ছবি সরানো হয়েছে") }
                         },
                         occupations = occupationList,
                         selectedOccupation = selectedOccupation,
@@ -699,7 +696,6 @@ private fun HomeScreen(
                         .clickable { onNavigate(AppRoute.TRANSACTION) }
                 )
 
-                // লেনদেন কার্ড (২ ভাগে বিভক্ত: ঋণ ও আমি পাবো)
                 Card(
                     modifier = Modifier
                         .weight(1f)
@@ -797,7 +793,7 @@ private fun HomeScreen(
             }
         }
 
-        // সাম্প্রতিক হিসাব (ছোট কমপ্যাক্ট কার্ড)
+        // সাম্প্রতিক হিসাব (ছোট কার্ড)
         item {
             Text(
                 text = "সাম্প্রতিক হিসাব",
@@ -1002,11 +998,7 @@ private fun IncomeOrExpenseScreen(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = addOptionLabel,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text(addOptionLabel, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
                         value = newSourceInput,
                         onValueChange = { newSourceInput = it },
@@ -1138,7 +1130,7 @@ private fun TransactionScreen(
     var showAddPartyBox by remember(selectedKind) { mutableStateOf(false) }
     var newPartyName by remember { mutableStateOf("") }
 
-    var dateText by remember { mutableStateOf(todayBanglaOrIso()) }
+    var dateText by remember { mutableStateOf(currentDateFormatted()) }
     var primaryAmountText by remember { mutableStateOf("") }
     var depositAmountText by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -1377,7 +1369,7 @@ private fun TransactionScreen(
                         }
                         onSaveShopDue(
                             selectedParty,
-                            dateText.ifBlank { todayBanglaOrIso() },
+                            dateText.ifBlank { currentDateFormatted() },
                             cost,
                             dep,
                             previousBalance,
@@ -1392,7 +1384,7 @@ private fun TransactionScreen(
                         onSaveLoanOrReceivable(
                             selectedKind,
                             selectedParty,
-                            dateText.ifBlank { todayBanglaOrIso() },
+                            dateText.ifBlank { currentDateFormatted() },
                             amt,
                             previousBalance,
                             calculatedFinal
@@ -1451,8 +1443,8 @@ private fun SettingsScreen(
     userName: String,
     onNameChange: (String) -> Unit,
     profileBitmap: ImageBitmap?,
-    onPickImage: (Uri) -> Unit,
-    onRemoveImage: () -> Unit,
+    onPickPhoto: (Uri) -> Unit,
+    onRemovePhoto: () -> Unit,
     occupations: List<String>,
     selectedOccupation: String,
     onSelectOccupation: (String) -> Unit,
@@ -1464,11 +1456,11 @@ private fun SettingsScreen(
     var showAddOccupationBox by remember { mutableStateOf(false) }
     var newOccupationInput by remember { mutableStateOf("") }
 
-    val imagePickerLauncher = rememberLauncherForActivityResult(
+    val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            onPickImage(uri)
+            onPickPhoto(uri)
         }
     }
 
@@ -1514,7 +1506,7 @@ private fun SettingsScreen(
                         bitmap = profileBitmap,
                         size = 64.dp,
                         onClick = {
-                            imagePickerLauncher.launch(
+                            photoPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
                         }
@@ -1531,7 +1523,7 @@ private fun SettingsScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = {
-                                    imagePickerLauncher.launch(
+                                    photoPicker.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
                                 },
@@ -1545,10 +1537,9 @@ private fun SettingsScreen(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("ছবি বাছুন", fontSize = 12.sp, maxLines = 1)
                             }
-
                             if (profileBitmap != null) {
                                 OutlinedButton(
-                                    onClick = onRemoveImage,
+                                    onClick = onRemovePhoto,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
                                     Icon(
