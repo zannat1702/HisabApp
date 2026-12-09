@@ -457,7 +457,6 @@ private fun buildOrUpdateVoiceDraft(
 ): Pair<VoiceDraft, String?> {
     val normalized = normalizeCommandText(rawSpokenText)
 
-    // ১. প্রথমে সেটিংসের তালিকা থেকে নাম খুঁজে ক্যাটাগরি বের করা
     val (matchedCatFromList, matchedNameFromList) = findCategoryFromSettingsLists(
         normalized = normalized,
         shopNames = shopNames,
@@ -745,10 +744,11 @@ fun HisabAppRoot() {
     fun syncCurrentBackupToDrive(gmail: String, forcedLoginCount: Int? = null) {
         val cleanMail = gmail.trim().lowercase(Locale.getDefault())
         if (cleanMail.isBlank()) return
-        val existing = driveBackupsMap[cleanMail]
+        val existing: DriveAccountBackupRecord? = driveBackupsMap[cleanMail]
+        val resolvedLoginCount: Int = forcedLoginCount ?: (existing?.loginCount ?: 1)
         val updatedRecord = DriveAccountBackupRecord(
             gmail = cleanMail,
-            loginCount = forcedLoginCount ?: (existing?.loginCount ?: 1),
+            loginCount = resolvedLoginCount,
             lastBackupDate = currentDateFormatted(),
             totalIncome = totalIncome,
             totalExpense = totalExpense,
@@ -1032,7 +1032,7 @@ fun HisabAppRoot() {
         signedInGmail = cleanMail
         showGoogleSignInDialog = false
 
-        val existingBackup = driveBackupsMap[cleanMail]
+        val existingBackup: DriveAccountBackupRecord? = driveBackupsMap[cleanMail]
         if (existingBackup == null) {
             syncCurrentBackupToDrive(gmail = cleanMail, forcedLoginCount = 1)
             scope.launch {
@@ -1040,7 +1040,7 @@ fun HisabAppRoot() {
             }
         } else {
             val nextCount = existingBackup.loginCount + 1
-            val updated = existingBackup.copy(loginCount = nextCount)
+            val updated: DriveAccountBackupRecord = existingBackup.copy(loginCount = nextCount)
             driveBackupsMap = driveBackupsMap + (cleanMail to updated)
             pendingImportBackup = updated
             showImportConfirmDialog = true
@@ -1056,7 +1056,7 @@ fun HisabAppRoot() {
     }
 
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var isRecognizerListening by remember { mutableStateOf(false) }
+    var isRecognizerListening: Boolean by remember { mutableStateOf(false) }
 
     DisposableEffect(speechRecognizer) {
         onDispose {
@@ -1363,7 +1363,7 @@ fun HisabAppRoot() {
         )
     }
 
-    val activeImportRecord = pendingImportBackup
+    val activeImportRecord: DriveAccountBackupRecord? = pendingImportBackup
     if (showImportConfirmDialog && activeImportRecord != null) {
         AlertDialog(
             onDismissRequest = {
@@ -1701,8 +1701,10 @@ fun HisabAppRoot() {
                 }
 
                 AppRoute.SETTINGS -> {
-                    val currentSignedMail = signedInGmail
-                    val activeBackup = currentSignedMail?.let { driveBackupsMap[it.lowercase(Locale.getDefault())] }
+                    val currentSignedMail: String? = signedInGmail
+                    val activeBackup: DriveAccountBackupRecord? = currentSignedMail?.let {
+                        driveBackupsMap[it.lowercase(Locale.getDefault())]
+                    }
                     SettingsManagementScreen(
                         fullName = fullName,
                         username = username,
@@ -1729,7 +1731,7 @@ fun HisabAppRoot() {
                         },
                         onCheckImportFromDrive = {
                             val activeMail = signedInGmail ?: emailAddress
-                            val saved = driveBackupsMap[activeMail.trim().lowercase(Locale.getDefault())]
+                            val saved: DriveAccountBackupRecord? = driveBackupsMap[activeMail.trim().lowercase(Locale.getDefault())]
                             if (saved != null) {
                                 pendingImportBackup = saved
                                 showImportConfirmDialog = true
