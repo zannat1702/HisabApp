@@ -142,7 +142,6 @@ private val NavyHeaderColor = Color(0xFF131C80)
 private val LightBlueIndicator = Color(0xFF313EA8)
 private val WhiteOnNavy = Color.White
 
-// নতুন কার্ড ডিজাইনের কালার প্যালেট (ছবি অনুযায়ী)
 private val DarkCanvasBg = Color(0xFF0A0A0B)
 private val CardTaupeGray = Color(0xFF8A8582)
 private val CardSubBarOlive = Color(0xFF566B52)
@@ -194,10 +193,10 @@ private data class VoiceDraft(
 )
 
 private enum class VoiceStage {
-    STANDBY_ICON_ONLY,   // স্ট্যান্ডবাই: ওয়েক কমান্ড ("হিসাব শুরু কর") না শোনা পর্যন্ত নিষ্ক্রিয়
-    LISTENING_COMMAND,   // হিসাব সক্রিয়: কমান্ড বা ফলো-আপ উত্তরের অপেক্ষায়
-    CONFIRM_ADD_PARTY,   // নতুন নাম যোগ ও সেভ কনফার্মেশন
-    CONFIRM_ENTRY        // লেনদেন সেভ কনফার্মেশন
+    STANDBY_ICON_ONLY,
+    LISTENING_COMMAND,
+    CONFIRM_ADD_PARTY,
+    CONFIRM_ENTRY
 }
 
 private data class EntryDetailItem(
@@ -290,7 +289,36 @@ private fun matchesStopCommand(spokenNorm: String): Boolean {
         spokenNorm.contains("হিসাব বন্ধ")
 }
 
-private fun parseCategoryFromText(normalized: String): VoiceCategory {
+private fun findCategoryFromSettingsLists(
+    normalized: String,
+    shopNames: List<String>,
+    loanLenders: List<String>,
+    receivablePersons: List<String>,
+    incomeSources: List<String>,
+    expenseSources: List<String>
+): Pair<VoiceCategory, String?> {
+    val pools = listOf(
+        VoiceCategory.SHOP_DUE to shopNames,
+        VoiceCategory.LOAN to loanLenders,
+        VoiceCategory.RECEIVABLE to receivablePersons,
+        VoiceCategory.INCOME to incomeSources,
+        VoiceCategory.EXPENSE to expenseSources
+    )
+
+    for ((category, names) in pools) {
+        val sorted = names.sortedByDescending { it.length }
+        for (candidate in sorted) {
+            val cleanCand = normalizeCommandText(candidate)
+            if (cleanCand.isNotEmpty() && normalized.contains(cleanCand)) {
+                return Pair(category, candidate)
+            }
+        }
+    }
+
+    return Pair(VoiceCategory.UNKNOWN, null)
+}
+
+private fun parseCategoryFromKeywords(normalized: String): VoiceCategory {
     if (
         normalized.contains("দোকান") ||
         normalized.contains("দোকানে") ||
@@ -360,17 +388,6 @@ private fun extractFirstNumberOrNull(normalized: String): Double? {
     return match?.value?.toDoubleOrNull()?.takeIf { it > 0.0 }
 }
 
-private fun matchKnownName(normalized: String, candidates: List<String>): String? {
-    val sorted = candidates.sortedByDescending { it.length }
-    for (name in sorted) {
-        val cleanName = name.lowercase(Locale.getDefault()).trim()
-        if (cleanName.isNotEmpty() && normalized.contains(cleanName)) {
-            return name
-        }
-    }
-    return null
-}
-
 private fun extractCandidateNameOrNull(normalized: String): String? {
     val stripped = normalized
         .replace(Regex("""\d+(?:\.\d+)?"""), " ")
@@ -402,8 +419,23 @@ private fun buildOrUpdateVoiceDraft(
 ): Pair<VoiceDraft, String?> {
     val normalized = normalizeCommandText(rawSpokenText)
 
-    val detectedCat = parseCategoryFromText(normalized).let {
-        if (it != VoiceCategory.UNKNOWN) it else (existingPartialDraft?.category ?: VoiceCategory.UNKNOWN)
+    // ১. প্রথমে সেটিংসের তালিকা থেকে নাম খুঁজে ক্যাটাগরি বের করা
+    val (matchedCatFromList, matchedNameFromList) = findCategoryFromSettingsLists(
+        normalized = normalized,
+        shopNames = shopNames,
+        loanLenders = loanLenders,
+        receivablePersons = receivablePersons,
+        incomeSources = incomeSources,
+        expenseSources = expenseSources
+    )
+
+    val keywordCat = parseCategoryFromKeywords(normalized)
+
+    val resolvedCategory = when {
+        matchedCatFromList != VoiceCategory.UNKNOWN -> matchedCatFromList
+        keywordCat != VoiceCategory.UNKNOWN -> keywordCat
+        existingPartialDraft != null && existingPartialDraft.category != VoiceCategory.UNKNOWN -> existingPartialDraft.category
+        else -> VoiceCategory.UNKNOWN
     }
 
     val transType = if (
@@ -411,33 +443,22 @@ private fun buildOrUpdateVoiceDraft(
         normalized.contains("নিয়েছি") || normalized.contains("নিলাম") ||
         normalized.contains("পাবো") || normalized.contains("বাকি")
     ) {
-        parseTransactionType(normalized, detectedCat)
+        parseTransactionType(normalized, resolvedCategory)
     } else {
-        existingPartialDraft?.transactionType ?: parseTransactionType(normalized, detectedCat)
+        existingPartialDraft?.transactionType ?: parseTransactionType(normalized, resolvedCategory)
     }
 
     val amount = extractFirstNumberOrNull(normalized) ?: existingPartialDraft?.amount
 
-    val knownPool = when (detectedCat) {
-        VoiceCategory.INCOME -> incomeSources
-        VoiceCategory.EXPENSE -> expenseSources
-        VoiceCategory.SHOP_DUE -> shopNames
-        VoiceCategory.LOAN -> loanLenders
-        VoiceCategory.RECEIVABLE -> receivablePersons
-        VoiceCategory.UNKNOWN -> incomeSources + expenseSources + shopNames + loanLenders + receivablePersons
-    }
-
-    val matchedKnown = matchKnownName(normalized, knownPool)
-    val extractedName = matchedKnown
+    val resolvedName = matchedNameFromList
         ?: extractCandidateNameOrNull(normalized)
         ?: existingPartialDraft?.partyOrSourceName
 
-    // যদি ধরন অস্পষ্ট থাকে তবে প্রশ্ন করবে
-    if (detectedCat == VoiceCategory.UNKNOWN) {
+    if (resolvedCategory == VoiceCategory.UNKNOWN) {
         val draft = VoiceDraft(
             category = VoiceCategory.UNKNOWN,
             transactionType = transType,
-            partyOrSourceName = extractedName,
+            partyOrSourceName = resolvedName,
             amount = amount,
             isMissingParty = false,
             summaryForUser = "",
@@ -446,9 +467,8 @@ private fun buildOrUpdateVoiceDraft(
         return Pair(draft, "এটি কি আয়, ব্যয়, দোকানের বাকি, ঋণ নাকি আমি পাবো?")
     }
 
-    // যদি নাম/দোকান/খাত না পাওয়া যায় তবে প্রশ্ন করবে
-    if (extractedName.isNullOrBlank()) {
-        val askName = when (detectedCat) {
+    if (resolvedName.isNullOrBlank()) {
+        val askName = when (resolvedCategory) {
             VoiceCategory.SHOP_DUE -> "কোন দোকানের হিসাব? দোকানের নাম বলুন।"
             VoiceCategory.LOAN -> "কার কাছ থেকে ঋণ বা হাওলাত? নাম বলুন।"
             VoiceCategory.RECEIVABLE -> "কার কাছে টাকা পাবেন? নাম বলুন।"
@@ -457,7 +477,7 @@ private fun buildOrUpdateVoiceDraft(
             VoiceCategory.UNKNOWN -> "কার বা কোন খাতের হিসাব? নাম বলুন।"
         }
         val draft = VoiceDraft(
-            category = detectedCat,
+            category = resolvedCategory,
             transactionType = transType,
             partyOrSourceName = null,
             amount = amount,
@@ -468,26 +488,27 @@ private fun buildOrUpdateVoiceDraft(
         return Pair(draft, askName)
     }
 
-    // যদি টাকার পরিমাণ না পাওয়া যায় তবে প্রশ্ন করবে
     if (amount == null || amount <= 0.0) {
-        val askAmount = "$extractedName-এর হিসাবের পরিমাণ কত টাকা? বলুন।"
+        val askAmount = "$resolvedName-এর হিসাবের পরিমাণ কত টাকা? বলুন।"
         val draft = VoiceDraft(
-            category = detectedCat,
+            category = resolvedCategory,
             transactionType = transType,
-            partyOrSourceName = extractedName,
+            partyOrSourceName = resolvedName,
             amount = null,
-            isMissingParty = matchedKnown == null && detectedCat != VoiceCategory.INCOME && detectedCat != VoiceCategory.EXPENSE,
+            isMissingParty = matchedNameFromList == null &&
+                resolvedCategory != VoiceCategory.INCOME &&
+                resolvedCategory != VoiceCategory.EXPENSE,
             summaryForUser = "",
             finalSuccessMessage = "হিসাব সেভ হয়ে গেছে।"
         )
         return Pair(draft, askAmount)
     }
 
-    val isMissingParty = matchedKnown == null &&
-        detectedCat != VoiceCategory.INCOME &&
-        detectedCat != VoiceCategory.EXPENSE
+    val isMissingParty = matchedNameFromList == null &&
+        resolvedCategory != VoiceCategory.INCOME &&
+        resolvedCategory != VoiceCategory.EXPENSE
 
-    val prevBalance = currentBalanceProvider(detectedCat, extractedName)
+    val prevBalance = currentBalanceProvider(resolvedCategory, resolvedName)
     val newBalance = when (transType) {
         TransactionType.EXPENSE_PURCHASE -> prevBalance + amount
         TransactionType.EXPENSE_DEPOSIT -> (prevBalance - amount).coerceAtLeast(0.0)
@@ -499,33 +520,33 @@ private fun buildOrUpdateVoiceDraft(
 
     val summaryText = when (transType) {
         TransactionType.EXPENSE_PURCHASE -> {
-            if (detectedCat == VoiceCategory.SHOP_DUE) {
-                "$extractedName-এ ${formatTk(amount)} বাকি। মোট বাকি ${formatTk(newBalance)}। সেভ করব?"
+            if (resolvedCategory == VoiceCategory.SHOP_DUE) {
+                "$resolvedName-এ ${formatTk(amount)} বাকি। মোট বাকি ${formatTk(newBalance)}। সেভ করব?"
             } else {
-                "$extractedName খাতে ${formatTk(amount)} ব্যয়। সেভ করব?"
+                "$resolvedName খাতে ${formatTk(amount)} ব্যয়। সেভ করব?"
             }
         }
         TransactionType.EXPENSE_DEPOSIT -> {
-            "$extractedName-এ ${formatTk(amount)} জমা। অবশিষ্ট বাকি ${formatTk(newBalance)}। সেভ করব?"
+            "$resolvedName-এ ${formatTk(amount)} জমা। অবশিষ্ট বাকি ${formatTk(newBalance)}। সেভ করব?"
         }
         TransactionType.LOAN_TOOK -> {
-            "$extractedName-এর কাছে ${formatTk(amount)} ঋণ নিলেন। মোট দেনা ${formatTk(newBalance)}। সেভ করব?"
+            "$resolvedName-এর কাছে ${formatTk(amount)} ঋণ নিলেন। মোট দেনা ${formatTk(newBalance)}। সেভ করব?"
         }
         TransactionType.LOAN_GAVE -> {
-            "$extractedName-কে ${formatTk(amount)} দিলেন (আমি পাবো)। মোট পাওনা ${formatTk(newBalance)}। সেভ করব?"
+            "$resolvedName-কে ${formatTk(amount)} দিলেন (আমি পাবো)। মোট পাওনা ${formatTk(newBalance)}। সেভ করব?"
         }
         TransactionType.LOAN_REPAID_BY_ME -> {
-            "$extractedName-কে ${formatTk(amount)} ঋণ পরিশোধ করলেন। বর্তমান দেনা ${formatTk(newBalance)}। সেভ করব?"
+            "$resolvedName-কে ${formatTk(amount)} ঋণ পরিশোধ করলেন। বর্তমান দেনা ${formatTk(newBalance)}। সেভ করব?"
         }
         TransactionType.LOAN_REPAID_TO_ME -> {
-            "$extractedName আপনাকে ${formatTk(amount)} পরিশোধ করল। বর্তমান পাওনা ${formatTk(newBalance)}। সেভ করব?"
+            "$resolvedName আপনাকে ${formatTk(amount)} পরিশোধ করল। বর্তমান পাওনা ${formatTk(newBalance)}। সেভ করব?"
         }
     }
 
     val completedDraft = VoiceDraft(
-        category = detectedCat,
+        category = resolvedCategory,
         transactionType = transType,
-        partyOrSourceName = extractedName,
+        partyOrSourceName = resolvedName,
         amount = amount,
         isMissingParty = isMissingParty,
         summaryForUser = summaryText,
@@ -1491,14 +1512,14 @@ private fun HomeDashboardScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(DarkCanvasBg),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = "স্বাগতম, $fullName",
-                    fontSize = 26.sp,
+                    fontSize = 21.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White,
                     maxLines = 1,
@@ -1506,9 +1527,9 @@ private fun HomeDashboardScreen(
                 )
                 Text(
                     text = "আপনার দৈনিক হিসাব $startDate থেকে সংরক্ষিত হচ্ছে।",
-                    fontSize = 13.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = Color.White.copy(alpha = 0.82f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1516,7 +1537,7 @@ private fun HomeDashboardScreen(
         }
 
         item {
-            RequestedImageCardDesign(
+            CompactImageCardDesign(
                 currentBalance = currentBalance,
                 totalIncome = totalIncome,
                 totalExpense = totalExpense,
@@ -1534,10 +1555,10 @@ private fun HomeDashboardScreen(
         item {
             Text(
                 text = "সাম্প্রতিক হিসাব",
-                fontSize = 16.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 color = NeonLimeAccent,
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(top = 2.dp)
             )
         }
 
@@ -1545,15 +1566,15 @@ private fun HomeDashboardScreen(
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1B1E)),
                     border = BorderStroke(1.dp, Color(0xFF2D2F34))
                 ) {
                     Text(
                         text = "এখনো কোনো সাম্প্রতিক হিসাব যুক্ত করা হয়নি।",
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         color = Color.White.copy(alpha = 0.72f),
-                        modifier = Modifier.padding(14.dp)
+                        modifier = Modifier.padding(12.dp)
                     )
                 }
             }
@@ -1580,7 +1601,7 @@ private fun HomeDashboardScreen(
 }
 
 @Composable
-private fun RequestedImageCardDesign(
+private fun CompactImageCardDesign(
     currentBalance: Double,
     totalIncome: Double,
     totalExpense: Double,
@@ -1595,37 +1616,37 @@ private fun RequestedImageCardDesign(
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // মূল কার্ড (বর্তমান ব্যালেন্স, মোট আয়, মোট ব্যয়)
+        // প্রথম কার্ড (উচ্চতা প্রায় ৩০% কমানো হয়েছে)
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = CardTaupeGray),
-            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "বর্তমান ব্যালেন্স",
-                            fontSize = 15.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White.copy(alpha = 0.92f)
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = formatTk(currentBalance),
-                            fontSize = 30.sp,
+                            fontSize = 23.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = NeonLimeAccent,
                             maxLines = 1,
@@ -1635,39 +1656,39 @@ private fun RequestedImageCardDesign(
 
                     Box(
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(42.dp)
                             .clip(CircleShape)
                             .background(NeonLimeAccent),
                         contentAlignment = Alignment.Center
                     ) {
                         MoneyBagIconMark(
                             tint = Color(0xFF111214),
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
 
                 HorizontalDivider(
-                    thickness = 1.dp,
-                    color = Color.White.copy(alpha = 0.20f)
+                    thickness = 0.8.dp,
+                    color = Color.White.copy(alpha = 0.22f)
                 )
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onIncomeClick)
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 1.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(24.dp)
                                 .clip(CircleShape)
                                 .background(Color(0xFF3E3B39)),
                             contentAlignment = Alignment.Center
@@ -1676,12 +1697,12 @@ private fun RequestedImageCardDesign(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                         }
                         Text(
                             text = "মোট আয়",
-                            fontSize = 16.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = Color.White
                         )
@@ -1689,7 +1710,7 @@ private fun RequestedImageCardDesign(
 
                     Text(
                         text = formatTakaWord(totalIncome),
-                        fontSize = 17.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -1698,26 +1719,26 @@ private fun RequestedImageCardDesign(
                 }
 
                 HorizontalDivider(
-                    thickness = 1.dp,
-                    color = Color.White.copy(alpha = 0.20f)
+                    thickness = 0.8.dp,
+                    color = Color.White.copy(alpha = 0.22f)
                 )
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onExpenseClick)
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 1.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(24.dp)
                                 .clip(CircleShape)
                                 .background(Color(0xFF3E3B39)),
                             contentAlignment = Alignment.Center
@@ -1726,12 +1747,12 @@ private fun RequestedImageCardDesign(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                         }
                         Text(
                             text = "মোট ব্যয়",
-                            fontSize = 16.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = Color.White
                         )
@@ -1739,7 +1760,7 @@ private fun RequestedImageCardDesign(
 
                     Text(
                         text = formatTakaWord(totalExpense),
-                        fontSize = 17.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -1749,41 +1770,41 @@ private fun RequestedImageCardDesign(
             }
         }
 
-        // নিচের বার (দোকানের বাকি | ঋণ (পাবে) | আমি পাবো)
+        // দ্বিতীয় কার্ড (উচ্চতা কিছুটা কমানো হয়েছে)
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = CardSubBarOlive),
-            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 14.dp),
+                    .padding(horizontal = 8.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onShopDueClick)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Storefront,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = "দোকানের বাকি",
-                            fontSize = 13.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                             maxLines = 1,
@@ -1793,7 +1814,7 @@ private fun RequestedImageCardDesign(
                     }
                     Text(
                         text = formatTk(totalShopDue),
-                        fontSize = 17.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
                         maxLines = 1,
@@ -1802,23 +1823,23 @@ private fun RequestedImageCardDesign(
                 }
 
                 VerticalDivider(
-                    modifier = Modifier.height(42.dp),
-                    thickness = 1.dp,
+                    modifier = Modifier.height(32.dp),
+                    thickness = 0.8.dp,
                     color = Color.White.copy(alpha = 0.22f)
                 )
 
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onLoanClick)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
                         text = "ঋণ (পাবে)",
-                        fontSize = 13.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -1827,7 +1848,7 @@ private fun RequestedImageCardDesign(
                     )
                     Text(
                         text = formatTk(totalLoanDue),
-                        fontSize = 17.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
                         maxLines = 1,
@@ -1836,31 +1857,31 @@ private fun RequestedImageCardDesign(
                 }
 
                 VerticalDivider(
-                    modifier = Modifier.height(42.dp),
-                    thickness = 1.dp,
+                    modifier = Modifier.height(32.dp),
+                    thickness = 0.8.dp,
                     color = Color.White.copy(alpha = 0.22f)
                 )
 
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onReceivableClick)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         HandCoinMark(
                             tint = Color.White,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = "আমি পাবো",
-                            fontSize = 13.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                             maxLines = 1,
@@ -1870,7 +1891,7 @@ private fun RequestedImageCardDesign(
                     }
                     Text(
                         text = formatTk(totalReceivable),
-                        fontSize = 17.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
                         maxLines = 1,
@@ -1976,21 +1997,21 @@ private fun RecentActivityRowCard(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (hasDetail) Modifier.clickable(onClick = onClick) else Modifier),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1B1E)),
         border = BorderStroke(1.dp, Color(0xFF2C2E33))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.title,
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                     maxLines = 1,
@@ -1998,7 +2019,7 @@ private fun RecentActivityRowCard(
                 )
                 Text(
                     text = "${item.subtitle} • ${item.date}",
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     color = Color.White.copy(alpha = 0.70f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -2007,7 +2028,7 @@ private fun RecentActivityRowCard(
             Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = item.amountText,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = amountColor,
                 maxLines = 1
