@@ -641,8 +641,8 @@ fun HisabAppRoot() {
     var gmailInput by remember { mutableStateOf("") }
     var gmailError by remember { mutableStateOf<String?>(null) }
 
-    var driveBackupsMap by remember { mutableStateOf>(emptyMap()) }
-    var pendingImportBackup by remember { mutableStateOf<DriveAccountBackupRecord?>(null) }
+    val driveBackupsState = remember { mutableStateOf>(emptyMap()) }
+    val pendingImportBackupState = remember { mutableStateOf<DriveAccountBackupRecord?>(null) }
     var showImportConfirmDialog by remember { mutableStateOf(false) }
 
     var profilePhotoPath by remember {
@@ -744,7 +744,8 @@ fun HisabAppRoot() {
     fun syncCurrentBackupToDrive(gmail: String, forcedLoginCount: Int? = null) {
         val cleanMail = gmail.trim().lowercase(Locale.getDefault())
         if (cleanMail.isBlank()) return
-        val existing: DriveAccountBackupRecord? = driveBackupsMap[cleanMail]
+        val currentMap: Map<String, DriveAccountBackupRecord> = driveBackupsState.value
+        val existing: DriveAccountBackupRecord? = currentMap.get(cleanMail)
         val resolvedLoginCount: Int = forcedLoginCount ?: (existing?.loginCount ?: 1)
         val updatedRecord = DriveAccountBackupRecord(
             gmail = cleanMail,
@@ -767,7 +768,7 @@ fun HisabAppRoot() {
             receivableGroups = receivableGroups.toList(),
             recentActivities = recentActivities.toList()
         )
-        driveBackupsMap = driveBackupsMap + (cleanMail to updatedRecord)
+        driveBackupsState.value = currentMap + (cleanMail to updatedRecord)
     }
 
     fun updateTotalsAndGroups(
@@ -1032,17 +1033,18 @@ fun HisabAppRoot() {
         signedInGmail = cleanMail
         showGoogleSignInDialog = false
 
-        val existingBackup: DriveAccountBackupRecord? = driveBackupsMap[cleanMail]
+        val currentMap: Map<String, DriveAccountBackupRecord> = driveBackupsState.value
+        val existingBackup: DriveAccountBackupRecord? = currentMap.get(cleanMail)
         if (existingBackup == null) {
             syncCurrentBackupToDrive(gmail = cleanMail, forcedLoginCount = 1)
             scope.launch {
                 snackbarHostState.showSnackbar("$cleanMail দিয়ে প্রথমবার লগিন হয়েছে। গুগল ড্রাইভ ব্যাকআপ প্রসেস তৈরি করা হয়েছে।")
             }
         } else {
-            val nextCount = existingBackup.loginCount + 1
+            val nextCount: Int = existingBackup.loginCount + 1
             val updated: DriveAccountBackupRecord = existingBackup.copy(loginCount = nextCount)
-            driveBackupsMap = driveBackupsMap + (cleanMail to updated)
-            pendingImportBackup = updated
+            driveBackupsState.value = currentMap + (cleanMail to updated)
+            pendingImportBackupState.value = updated
             showImportConfirmDialog = true
         }
     }
@@ -1056,7 +1058,7 @@ fun HisabAppRoot() {
     }
 
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var isRecognizerListening: Boolean by remember { mutableStateOf(false) }
+    val recognizerListeningState = remember { mutableStateOf(false) }
 
     DisposableEffect(speechRecognizer) {
         onDispose {
@@ -1067,7 +1069,7 @@ fun HisabAppRoot() {
 
     fun startVoiceEngineLoop() {
         val recognizer = speechRecognizer ?: return
-        if (!hasMicPermission || isRecognizerListening) return
+        if (!hasMicPermission || recognizerListeningState.value) return
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -1078,7 +1080,7 @@ fun HisabAppRoot() {
 
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                isRecognizerListening = true
+                recognizerListeningState.value = true
             }
 
             override fun onBeginningOfSpeech() {}
@@ -1086,20 +1088,20 @@ fun HisabAppRoot() {
             override fun onBufferReceived(buffer: ByteArray?) {}
 
             override fun onEndOfSpeech() {
-                isRecognizerListening = false
+                recognizerListeningState.value = false
             }
 
             override fun onError(error: Int) {
-                isRecognizerListening = false
+                recognizerListeningState.value = false
                 mainHandler.postDelayed({
-                    if (hasMicPermission && !isRecognizerListening) {
+                    if (hasMicPermission && !recognizerListeningState.value) {
                         startVoiceEngineLoop()
                     }
                 }, 450L)
             }
 
             override fun onResults(results: Bundle?) {
-                isRecognizerListening = false
+                recognizerListeningState.value = false
                 val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 if (!best.isNullOrBlank()) {
                     val norm = normalizeCommandText(best)
@@ -1113,7 +1115,7 @@ fun HisabAppRoot() {
                         voiceStatusMessage = closeMsg
                         speakBangla(closeMsg)
                         mainHandler.postDelayed({
-                            if (hasMicPermission && !isRecognizerListening) {
+                            if (hasMicPermission && !recognizerListeningState.value) {
                                 startVoiceEngineLoop()
                             }
                         }, 500L)
@@ -1131,7 +1133,7 @@ fun HisabAppRoot() {
                             speakBangla(activeMsg)
                         }
                         mainHandler.postDelayed({
-                            if (hasMicPermission && !isRecognizerListening) {
+                            if (hasMicPermission && !recognizerListeningState.value) {
                                 startVoiceEngineLoop()
                             }
                         }, 300L)
@@ -1165,7 +1167,7 @@ fun HisabAppRoot() {
                             speakBangla(askAgain)
                         }
                         mainHandler.postDelayed({
-                            if (hasMicPermission && !isRecognizerListening) {
+                            if (hasMicPermission && !recognizerListeningState.value) {
                                 startVoiceEngineLoop()
                             }
                         }, 450L)
@@ -1196,7 +1198,7 @@ fun HisabAppRoot() {
                             speakBangla(askAgain)
                         }
                         mainHandler.postDelayed({
-                            if (hasMicPermission && !isRecognizerListening) {
+                            if (hasMicPermission && !recognizerListeningState.value) {
                                 startVoiceEngineLoop()
                             }
                         }, 450L)
@@ -1240,7 +1242,7 @@ fun HisabAppRoot() {
                 }
 
                 mainHandler.postDelayed({
-                    if (hasMicPermission && !isRecognizerListening) {
+                    if (hasMicPermission && !recognizerListeningState.value) {
                         startVoiceEngineLoop()
                     }
                 }, 400L)
@@ -1253,7 +1255,7 @@ fun HisabAppRoot() {
         try {
             recognizer.startListening(intent)
         } catch (_: Exception) {
-            isRecognizerListening = false
+            recognizerListeningState.value = false
         }
     }
 
@@ -1288,7 +1290,7 @@ fun HisabAppRoot() {
         val msg = "হিসাব শুরু হয়েছে। আপনার হিসাব বলুন।"
         voiceStatusMessage = msg
         speakBangla(msg)
-        if (!isRecognizerListening) {
+        if (!recognizerListeningState.value) {
             startVoiceEngineLoop()
         }
     }
@@ -1301,7 +1303,7 @@ fun HisabAppRoot() {
         val msg = "হিসাব বন্ধ করা হয়েছে।"
         voiceStatusMessage = msg
         speakBangla(msg)
-        if (!isRecognizerListening && hasMicPermission) {
+        if (!recognizerListeningState.value && hasMicPermission) {
             mainHandler.postDelayed({ startVoiceEngineLoop() }, 300L)
         }
     }
@@ -1363,12 +1365,12 @@ fun HisabAppRoot() {
         )
     }
 
-    val activeImportRecord: DriveAccountBackupRecord? = pendingImportBackup
+    val activeImportRecord: DriveAccountBackupRecord? = pendingImportBackupState.value
     if (showImportConfirmDialog && activeImportRecord != null) {
         AlertDialog(
             onDismissRequest = {
                 showImportConfirmDialog = false
-                pendingImportBackup = null
+                pendingImportBackupState.value = null
             },
             title = { Text("পুরোনো হিসাব ইমপোর্ট করবেন?", fontWeight = FontWeight.Bold) },
             text = {
@@ -1382,7 +1384,7 @@ fun HisabAppRoot() {
                     onClick = {
                         mergeBackupIntoCurrentLedger(activeImportRecord)
                         showImportConfirmDialog = false
-                        pendingImportBackup = null
+                        pendingImportBackupState.value = null
                         scope.launch {
                             snackbarHostState.showSnackbar("পুরোনো হিসাব ইমপোর্ট করা হয়েছে। নতুন হিসাব এর সাথে যুক্ত হবে।")
                         }
@@ -1395,7 +1397,7 @@ fun HisabAppRoot() {
                 OutlinedButton(
                     onClick = {
                         showImportConfirmDialog = false
-                        pendingImportBackup = null
+                        pendingImportBackupState.value = null
                         syncCurrentBackupToDrive(activeImportRecord.gmail)
                         scope.launch {
                             snackbarHostState.showSnackbar("নতুন হিসাব শুরু করা হয়েছে এবং ড্রাইভ ব্যাকআপ সক্রিয় আছে।")
@@ -1703,7 +1705,7 @@ fun HisabAppRoot() {
                 AppRoute.SETTINGS -> {
                     val currentSignedMail: String? = signedInGmail
                     val activeBackup: DriveAccountBackupRecord? = currentSignedMail?.let {
-                        driveBackupsMap[it.lowercase(Locale.getDefault())]
+                        driveBackupsState.value.get(it.lowercase(Locale.getDefault()))
                     }
                     SettingsManagementScreen(
                         fullName = fullName,
@@ -1731,9 +1733,11 @@ fun HisabAppRoot() {
                         },
                         onCheckImportFromDrive = {
                             val activeMail = signedInGmail ?: emailAddress
-                            val saved: DriveAccountBackupRecord? = driveBackupsMap[activeMail.trim().lowercase(Locale.getDefault())]
+                            val saved: DriveAccountBackupRecord? = driveBackupsState.value.get(
+                                activeMail.trim().lowercase(Locale.getDefault())
+                            )
                             if (saved != null) {
-                                pendingImportBackup = saved
+                                pendingImportBackupState.value = saved
                                 showImportConfirmDialog = true
                             } else {
                                 scope.launch { snackbarHostState.showSnackbar("এই জিমেইলের জন্য কোনো পুরোনো ব্যাকআপ পাওয়া যায়নি।") }
