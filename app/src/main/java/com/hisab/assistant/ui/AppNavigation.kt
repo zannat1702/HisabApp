@@ -132,7 +132,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -2889,19 +2888,19 @@ private fun CompactImageCardDesign(
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = SageCardBg),
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2911,14 +2910,14 @@ private fun CompactImageCardDesign(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "বর্তমান ব্যালেন্স",
-                            fontSize = 14.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = Color.White.copy(alpha = 0.92f)
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = formatBalanceCommaTk(currentBalance),
-                            fontSize = 30.sp,
+                            fontSize = 21.sp,
                             fontWeight = FontWeight.Bold,
                             color = NeonLimeAccent,
                             maxLines = 1,
@@ -2928,39 +2927,39 @@ private fun CompactImageCardDesign(
 
                     Box(
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
                             .background(NeonLimeAccent),
                         contentAlignment = Alignment.Center
                     ) {
                         MoneyBagIconMark(
                             tint = Color(0xFF141615),
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
                 HorizontalDivider(
-                    thickness = 1.dp,
+                    thickness = 0.8.dp,
                     color = Color.White.copy(alpha = 0.25f)
                 )
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onIncomeClick)
-                        .padding(vertical = 2.dp),
+                        .padding(vertical = 1.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(22.dp)
                                 .clip(CircleShape)
                                 .background(DarkCircleIconBg),
                             contentAlignment = Alignment.Center
@@ -2969,12 +2968,12 @@ private fun CompactImageCardDesign(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(12.dp)
                             )
                         }
                         Text(
                             text = "মোট আয়",
-                            fontSize = 15.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White
                         )
@@ -2982,7 +2981,7 @@ private fun CompactImageCardDesign(
 
                     Text(
                         text = formatTakaWord(totalIncome),
-                        fontSize = 16.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -2991,26 +2990,26 @@ private fun CompactImageCardDesign(
                 }
 
                 HorizontalDivider(
-                    thickness = 1.dp,
+                    thickness = 0.8.dp,
                     color = Color.White.copy(alpha = 0.25f)
                 )
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onExpenseClick)
-                        .padding(vertical = 2.dp),
+                        .padding(vertical = 1.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(22.dp)
                                 .clip(CircleShape)
                                 .background(DarkCircleIconBg),
                             contentAlignment = Alignment.Center
@@ -3019,12 +3018,12 @@ private fun CompactImageCardDesign(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(12.dp)
                             )
                         }
                         Text(
                             text = "মোট ব্যয়",
-                            fontSize = 15.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White
                         )
@@ -3032,7 +3031,7 @@ private fun CompactImageCardDesign(
 
                     Text(
                         text = formatTakaWord(totalExpense),
-                        fontSize = 16.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -3044,28 +3043,28 @@ private fun CompactImageCardDesign(
 
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = DarkTealSubCardBg),
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 14.dp),
+                    .padding(horizontal = 8.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onShopDueClick)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
                         text = "দোকানের বাকি",
-                        fontSize = 13.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         maxLines = 1,
@@ -3074,7 +3073,7 @@ private fun CompactImageCardDesign(
                     )
                     Text(
                         text = formatTakaWord(totalShopDue),
-                        fontSize = 15.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -3083,7 +3082,7 @@ private fun CompactImageCardDesign(
                 }
 
                 VerticalDivider(
-                    modifier = Modifier.height(38.dp),
+                    modifier = Modifier.height(26.dp),
                     thickness = 1.dp,
                     color = Color.White.copy(alpha = 0.20f)
                 )
@@ -3091,15 +3090,15 @@ private fun CompactImageCardDesign(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onLoanClick)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
                         text = "ঋণ (পাবে)",
-                        fontSize = 13.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         maxLines = 1,
@@ -3108,7 +3107,7 @@ private fun CompactImageCardDesign(
                     )
                     Text(
                         text = formatTakaWord(totalLoanDue),
-                        fontSize = 15.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -3117,7 +3116,7 @@ private fun CompactImageCardDesign(
                 }
 
                 VerticalDivider(
-                    modifier = Modifier.height(38.dp),
+                    modifier = Modifier.height(26.dp),
                     thickness = 1.dp,
                     color = Color.White.copy(alpha = 0.20f)
                 )
@@ -3125,15 +3124,15 @@ private fun CompactImageCardDesign(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onReceivableClick)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
                         text = "আমি পাবো",
-                        fontSize = 13.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         maxLines = 1,
@@ -3142,7 +3141,7 @@ private fun CompactImageCardDesign(
                     )
                     Text(
                         text = formatTakaWord(totalReceivable),
-                        fontSize = 15.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
