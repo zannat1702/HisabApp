@@ -78,7 +78,6 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -146,6 +145,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileOutputStream
+import java.text.DecimalFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -159,10 +159,11 @@ private val NavyHeaderColor = Color(0xFF131C80)
 private val LightBlueIndicator = Color(0xFF313EA8)
 private val WhiteOnNavy = Color.White
 
-private val DarkCanvasBg = Color(0xFF0A0A0B)
-private val CardTaupeGray = Color(0xFF8A8582)
-private val CardSubBarOlive = Color(0xFF566B52)
-private val NeonLimeAccent = Color(0xFFD6FF1A)
+private val DarkCanvasBg = Color(0xFF060707)
+private val SageCardBg = Color(0xFF6B968D)
+private val DarkTealSubCardBg = Color(0xFF2F423E)
+private val DarkCircleIconBg = Color(0xFF212423)
+private val NeonLimeAccent = Color(0xFFD6F716)
 private val BalanceGreenDark = Color(0xFF157A3D)
 private val ExpenseRedDark = Color(0xFFC82828)
 
@@ -669,6 +670,15 @@ private fun upsertDriveBackup(
         records.add(record)
     }
     saveBackupsToPrefs(context, records)
+}
+
+private fun formatBalanceCommaTk(value: Double): String {
+    val formatter = if (value % 1.0 == 0.0) {
+        DecimalFormat("#,##0")
+    } else {
+        DecimalFormat("#,##0.##")
+    }
+    return "৳${formatter.format(value)}"
 }
 
 private fun formatTk(value: Double): String {
@@ -2360,6 +2370,21 @@ fun HisabAppRoot() {
                 }
             )
         },
+        floatingActionButton = {
+            if (currentRoute != AppRoute.PARTY_DETAIL) {
+                RightSideVoiceIconOnlyButton(
+                    isActive = isHisabActive,
+                    hasAccess = hasMicPermission,
+                    onClick = {
+                        if (isHisabActive) {
+                            deactivateHisabKeepVoiceAccess()
+                        } else {
+                            activateHisabByIconOrCommand()
+                        }
+                    }
+                )
+            }
+        },
         bottomBar = {
             if (currentRoute != AppRoute.PARTY_DETAIL) {
                 Column(
@@ -2409,25 +2434,6 @@ fun HisabAppRoot() {
                                 speakBangla(msg)
                             },
                             onStopHisab = { deactivateHisabKeepVoiceAccess() }
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = 14.dp, bottom = 6.dp),
-                        contentAlignment = Alignment.CenterEnd
-                    ) {
-                        RightSideVoiceIconOnlyButton(
-                            isActive = isHisabActive,
-                            hasAccess = hasMicPermission,
-                            onClick = {
-                                if (isHisabActive) {
-                                    deactivateHisabKeepVoiceAccess()
-                                } else {
-                                    activateHisabByIconOrCommand()
-                                }
-                            }
                         )
                     }
 
@@ -2716,7 +2722,7 @@ private fun HomeDashboardScreen(
             .fillMaxSize()
             .background(DarkCanvasBg),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -2883,19 +2889,19 @@ private fun CompactImageCardDesign(
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = CardTaupeGray),
-            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = SageCardBg),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2905,15 +2911,15 @@ private fun CompactImageCardDesign(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "বর্তমান ব্যালেন্স",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
                             color = Color.White.copy(alpha = 0.92f)
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = formatTk(currentBalance),
-                            fontSize = 23.sp,
-                            fontWeight = FontWeight.ExtraBold,
+                            text = formatBalanceCommaTk(currentBalance),
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Bold,
                             color = NeonLimeAccent,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -2922,53 +2928,61 @@ private fun CompactImageCardDesign(
 
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(56.dp)
                             .clip(CircleShape)
                             .background(NeonLimeAccent),
                         contentAlignment = Alignment.Center
                     ) {
                         MoneyBagIconMark(
-                            tint = Color(0xFF111214),
-                            modifier = Modifier.size(22.dp)
+                            tint = Color(0xFF141615),
+                            modifier = Modifier.size(30.dp)
                         )
                     }
                 }
 
-                HorizontalDivider(thickness = 0.8.dp, color = Color.White.copy(alpha = 0.22f))
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = Color.White.copy(alpha = 0.25f)
+                )
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onIncomeClick)
-                        .padding(vertical = 1.dp),
+                        .padding(vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(24.dp)
+                                .size(30.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFF3E3B39)),
+                                .background(DarkCircleIconBg),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(13.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
-                        Text(text = "মোট আয়", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                        Text(
+                            text = "মোট আয়",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
                     }
 
                     Text(
                         text = formatTakaWord(totalIncome),
-                        fontSize = 14.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -2976,41 +2990,49 @@ private fun CompactImageCardDesign(
                     )
                 }
 
-                HorizontalDivider(thickness = 0.8.dp, color = Color.White.copy(alpha = 0.22f))
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = Color.White.copy(alpha = 0.25f)
+                )
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onExpenseClick)
-                        .padding(vertical = 1.dp),
+                        .padding(vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(24.dp)
+                                .size(30.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFF3E3B39)),
+                                .background(DarkCircleIconBg),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(13.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
-                        Text(text = "মোট ব্যয়", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                        Text(
+                            text = "মোট ব্যয়",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
                     }
 
                     Text(
                         text = formatTakaWord(totalExpense),
-                        fontSize = 14.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -3022,63 +3044,110 @@ private fun CompactImageCardDesign(
 
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = CardSubBarOlive),
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = DarkTealSubCardBg),
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 9.dp),
+                    .padding(horizontal = 10.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onShopDueClick)
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Icon(Icons.Filled.Storefront, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
-                        Text("দোকানের বাকি", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                    }
-                    Text(formatTk(totalShopDue), fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = "দোকানের বাকি",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = formatTakaWord(totalShopDue),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
-                VerticalDivider(modifier = Modifier.height(32.dp), thickness = 0.8.dp, color = Color.White.copy(alpha = 0.22f))
+                VerticalDivider(
+                    modifier = Modifier.height(38.dp),
+                    thickness = 1.dp,
+                    color = Color.White.copy(alpha = 0.20f)
+                )
 
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onLoanClick)
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text("ঋণ (পাবে)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                    Text(formatTk(totalLoanDue), fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = "ঋণ (পাবে)",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = formatTakaWord(totalLoanDue),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
-                VerticalDivider(modifier = Modifier.height(32.dp), thickness = 0.8.dp, color = Color.White.copy(alpha = 0.22f))
+                VerticalDivider(
+                    modifier = Modifier.height(38.dp),
+                    thickness = 1.dp,
+                    color = Color.White.copy(alpha = 0.20f)
+                )
 
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onReceivableClick)
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        HandCoinMark(tint = Color.White, modifier = Modifier.size(13.dp))
-                        Text("আমি পাবো", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                    }
-                    Text(formatTk(totalReceivable), fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = "আমি পাবো",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = formatTakaWord(totalReceivable),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -3121,36 +3190,6 @@ private fun MoneyBagIconMark(tint: Color, modifier: Modifier = Modifier) {
             start = Offset(w * 0.40f, h * 0.52f),
             end = Offset(w * 0.60f, h * 0.52f),
             strokeWidth = w * 0.06f,
-            cap = StrokeCap.Round
-        )
-    }
-}
-
-@Composable
-private fun HandCoinMark(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val handPath = Path().apply {
-            moveTo(w * 0.10f, h * 0.72f)
-            lineTo(w * 0.34f, h * 0.64f)
-            lineTo(w * 0.68f, h * 0.68f)
-            lineTo(w * 0.90f, h * 0.58f)
-            lineTo(w * 0.85f, h * 0.74f)
-            lineTo(w * 0.56f, h * 0.88f)
-            lineTo(w * 0.10f, h * 0.84f)
-            close()
-        }
-        drawPath(path = handPath, color = tint)
-
-        val coinCenter = Offset(w * 0.50f, h * 0.30f)
-        val coinRadius = w * 0.18f
-        drawCircle(color = tint, radius = coinRadius, center = coinCenter, style = Stroke(width = w * 0.08f))
-        drawLine(
-            color = tint,
-            start = Offset(coinCenter.x, coinCenter.y - coinRadius * 0.75f),
-            end = Offset(coinCenter.x, coinCenter.y + coinRadius * 0.75f),
-            strokeWidth = w * 0.07f,
             cap = StrokeCap.Round
         )
     }
@@ -3227,14 +3266,14 @@ private fun RightSideVoiceIconOnlyButton(
         shadowElevation = if (isActive) 8.dp else 4.dp,
         border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.85f)),
         modifier = Modifier
-            .size(48.dp)
+            .size(50.dp)
             .scale(pressScale * (if (isActive) pulseScale else 1.0f))
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = if (hasAccess) Icons.Filled.Mic else Icons.Filled.MicOff,
                 contentDescription = "ভয়েস এসিস্ট্যান্ট আইকন",
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(23.dp)
             )
         }
     }
