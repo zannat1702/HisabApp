@@ -257,6 +257,27 @@ private data class DriveAccountBackupRecord(
     val recentActivities: List<RecentActivityItem>
 )
 
+private fun findDriveBackup(
+    records: List<DriveAccountBackupRecord>,
+    gmail: String
+): DriveAccountBackupRecord? {
+    val clean = gmail.trim().lowercase(Locale.getDefault())
+    if (clean.isBlank()) return null
+    return records.firstOrNull { it.gmail.lowercase(Locale.getDefault()) == clean }
+}
+
+private fun upsertDriveBackup(
+    records: MutableList<DriveAccountBackupRecord>,
+    record: DriveAccountBackupRecord
+) {
+    val idx = records.indexOfFirst { it.gmail.equals(record.gmail, ignoreCase = true) }
+    if (idx >= 0) {
+        records[idx] = record
+    } else {
+        records.add(record)
+    }
+}
+
 private fun currentDateFormatted(): String {
     return SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date())
 }
@@ -622,28 +643,28 @@ private fun loadProfilePhoto(path: String?): ImageBitmap? {
 @Composable
 fun HisabAppRoot() {
     val context = LocalContext.current
-    var currentRoute by remember { mutableStateOf(AppRoute.HOME) }
-    var previousRouteBeforeDetail by remember { mutableStateOf(AppRoute.HOME) }
+    var currentRoute by remember { mutableStateOf<AppRoute>(AppRoute.HOME) }
+    var previousRouteBeforeDetail by remember { mutableStateOf<AppRoute>(AppRoute.HOME) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    var fullName by remember { mutableStateOf("ব্যবহারকারী") }
-    var username by remember { mutableStateOf("hisab_user") }
-    var phoneNumber by remember { mutableStateOf("") }
-    var emailAddress by remember { mutableStateOf("") }
-    var birthDate by remember { mutableStateOf("") }
-    var wakeCommandSetting by remember { mutableStateOf("হিসাব শুরু কর") }
-    val accountCreatedDate by remember { mutableStateOf(currentDateFormatted()) }
+    var fullName by remember { mutableStateOf<String>("ব্যবহারকারী") }
+    var username by remember { mutableStateOf<String>("hisab_user") }
+    var phoneNumber by remember { mutableStateOf<String>("") }
+    var emailAddress by remember { mutableStateOf<String>("") }
+    var birthDate by remember { mutableStateOf<String>("") }
+    var wakeCommandSetting by remember { mutableStateOf<String>("হিসাব শুরু কর") }
+    val accountCreatedDate by remember { mutableStateOf<String>(currentDateFormatted()) }
 
     var signedInGmail by remember { mutableStateOf<String?>(null) }
-    var showGoogleSignInDialog by remember { mutableStateOf(false) }
-    var gmailInput by remember { mutableStateOf("") }
+    var showGoogleSignInDialog by remember { mutableStateOf<Boolean>(false) }
+    var gmailInput by remember { mutableStateOf<String>("") }
     var gmailError by remember { mutableStateOf<String?>(null) }
 
-    val driveBackupsState = remember { mutableStateOf>(emptyMap()) }
-    val pendingImportBackupState = remember { mutableStateOf<DriveAccountBackupRecord?>(null) }
-    var showImportConfirmDialog by remember { mutableStateOf(false) }
+    val driveBackupsList = remember { mutableStateListOf<DriveAccountBackupRecord>() }
+    var pendingImportBackup by remember { mutableStateOf<DriveAccountBackupRecord?>(null) }
+    var showImportConfirmDialog by remember { mutableStateOf<Boolean>(false) }
 
     var profilePhotoPath by remember {
         mutableStateOf<String?>(
@@ -670,26 +691,26 @@ fun HisabAppRoot() {
     var selectedDetailGroup by remember { mutableStateOf<GroupedEntry?>(null) }
     var nextEntryId by remember { mutableIntStateOf(1) }
 
-    var totalIncome by remember { mutableStateOf(0.0) }
-    var totalExpense by remember { mutableStateOf(0.0) }
-    var totalShopDue by remember { mutableStateOf(0.0) }
-    var totalLoanDue by remember { mutableStateOf(0.0) }
-    var totalReceivable by remember { mutableStateOf(0.0) }
+    var totalIncome by remember { mutableStateOf<Double>(0.0) }
+    var totalExpense by remember { mutableStateOf<Double>(0.0) }
+    var totalShopDue by remember { mutableStateOf<Double>(0.0) }
+    var totalLoanDue by remember { mutableStateOf<Double>(0.0) }
+    var totalReceivable by remember { mutableStateOf<Double>(0.0) }
 
     val currentBalance = (totalIncome - totalExpense).coerceAtLeast(0.0)
 
     var hasMicPermission by remember {
-        mutableStateOf(
+        mutableStateOf<Boolean>(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         )
     }
-    var voiceStage by remember { mutableStateOf(VoiceStage.STANDBY_ICON_ONLY) }
-    var heardTranscript by remember { mutableStateOf("") }
+    var voiceStage by remember { mutableStateOf<VoiceStage>(VoiceStage.STANDBY_ICON_ONLY) }
+    var heardTranscript by remember { mutableStateOf<String>("") }
     var pendingDraft by remember { mutableStateOf<VoiceDraft?>(null) }
-    var awaitingFollowUpQuestion by remember { mutableStateOf(false) }
-    var voiceStatusMessage by remember { mutableStateOf("") }
+    var awaitingFollowUpQuestion by remember { mutableStateOf<Boolean>(false) }
+    var voiceStatusMessage by remember { mutableStateOf<String>("") }
 
-    var ttsReady by remember { mutableStateOf(false) }
+    var ttsReady by remember { mutableStateOf<Boolean>(false) }
     val tts = remember {
         var engine: TextToSpeech? = null
         engine = TextToSpeech(context) { status ->
@@ -744,8 +765,7 @@ fun HisabAppRoot() {
     fun syncCurrentBackupToDrive(gmail: String, forcedLoginCount: Int? = null) {
         val cleanMail = gmail.trim().lowercase(Locale.getDefault())
         if (cleanMail.isBlank()) return
-        val currentMap: Map<String, DriveAccountBackupRecord> = driveBackupsState.value
-        val existing: DriveAccountBackupRecord? = currentMap.get(cleanMail)
+        val existing: DriveAccountBackupRecord? = findDriveBackup(driveBackupsList, cleanMail)
         val resolvedLoginCount: Int = forcedLoginCount ?: (existing?.loginCount ?: 1)
         val updatedRecord = DriveAccountBackupRecord(
             gmail = cleanMail,
@@ -768,7 +788,7 @@ fun HisabAppRoot() {
             receivableGroups = receivableGroups.toList(),
             recentActivities = recentActivities.toList()
         )
-        driveBackupsState.value = currentMap + (cleanMail to updatedRecord)
+        upsertDriveBackup(driveBackupsList, updatedRecord)
     }
 
     fun updateTotalsAndGroups(
@@ -1033,8 +1053,7 @@ fun HisabAppRoot() {
         signedInGmail = cleanMail
         showGoogleSignInDialog = false
 
-        val currentMap: Map<String, DriveAccountBackupRecord> = driveBackupsState.value
-        val existingBackup: DriveAccountBackupRecord? = currentMap.get(cleanMail)
+        val existingBackup: DriveAccountBackupRecord? = findDriveBackup(driveBackupsList, cleanMail)
         if (existingBackup == null) {
             syncCurrentBackupToDrive(gmail = cleanMail, forcedLoginCount = 1)
             scope.launch {
@@ -1043,8 +1062,8 @@ fun HisabAppRoot() {
         } else {
             val nextCount: Int = existingBackup.loginCount + 1
             val updated: DriveAccountBackupRecord = existingBackup.copy(loginCount = nextCount)
-            driveBackupsState.value = currentMap + (cleanMail to updated)
-            pendingImportBackupState.value = updated
+            upsertDriveBackup(driveBackupsList, updated)
+            pendingImportBackup = updated
             showImportConfirmDialog = true
         }
     }
@@ -1058,7 +1077,7 @@ fun HisabAppRoot() {
     }
 
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val recognizerListeningState = remember { mutableStateOf(false) }
+    var recognizerListening by remember { mutableStateOf<Boolean>(false) }
 
     DisposableEffect(speechRecognizer) {
         onDispose {
@@ -1069,7 +1088,7 @@ fun HisabAppRoot() {
 
     fun startVoiceEngineLoop() {
         val recognizer = speechRecognizer ?: return
-        if (!hasMicPermission || recognizerListeningState.value) return
+        if (!hasMicPermission || recognizerListening) return
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -1080,7 +1099,7 @@ fun HisabAppRoot() {
 
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                recognizerListeningState.value = true
+                recognizerListening = true
             }
 
             override fun onBeginningOfSpeech() {}
@@ -1088,20 +1107,20 @@ fun HisabAppRoot() {
             override fun onBufferReceived(buffer: ByteArray?) {}
 
             override fun onEndOfSpeech() {
-                recognizerListeningState.value = false
+                recognizerListening = false
             }
 
             override fun onError(error: Int) {
-                recognizerListeningState.value = false
+                recognizerListening = false
                 mainHandler.postDelayed({
-                    if (hasMicPermission && !recognizerListeningState.value) {
+                    if (hasMicPermission && !recognizerListening) {
                         startVoiceEngineLoop()
                     }
                 }, 450L)
             }
 
             override fun onResults(results: Bundle?) {
-                recognizerListeningState.value = false
+                recognizerListening = false
                 val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 if (!best.isNullOrBlank()) {
                     val norm = normalizeCommandText(best)
@@ -1115,7 +1134,7 @@ fun HisabAppRoot() {
                         voiceStatusMessage = closeMsg
                         speakBangla(closeMsg)
                         mainHandler.postDelayed({
-                            if (hasMicPermission && !recognizerListeningState.value) {
+                            if (hasMicPermission && !recognizerListening) {
                                 startVoiceEngineLoop()
                             }
                         }, 500L)
@@ -1133,7 +1152,7 @@ fun HisabAppRoot() {
                             speakBangla(activeMsg)
                         }
                         mainHandler.postDelayed({
-                            if (hasMicPermission && !recognizerListeningState.value) {
+                            if (hasMicPermission && !recognizerListening) {
                                 startVoiceEngineLoop()
                             }
                         }, 300L)
@@ -1167,7 +1186,7 @@ fun HisabAppRoot() {
                             speakBangla(askAgain)
                         }
                         mainHandler.postDelayed({
-                            if (hasMicPermission && !recognizerListeningState.value) {
+                            if (hasMicPermission && !recognizerListening) {
                                 startVoiceEngineLoop()
                             }
                         }, 450L)
@@ -1198,7 +1217,7 @@ fun HisabAppRoot() {
                             speakBangla(askAgain)
                         }
                         mainHandler.postDelayed({
-                            if (hasMicPermission && !recognizerListeningState.value) {
+                            if (hasMicPermission && !recognizerListening) {
                                 startVoiceEngineLoop()
                             }
                         }, 450L)
@@ -1242,7 +1261,7 @@ fun HisabAppRoot() {
                 }
 
                 mainHandler.postDelayed({
-                    if (hasMicPermission && !recognizerListeningState.value) {
+                    if (hasMicPermission && !recognizerListening) {
                         startVoiceEngineLoop()
                     }
                 }, 400L)
@@ -1255,7 +1274,7 @@ fun HisabAppRoot() {
         try {
             recognizer.startListening(intent)
         } catch (_: Exception) {
-            recognizerListeningState.value = false
+            recognizerListening = false
         }
     }
 
@@ -1290,7 +1309,7 @@ fun HisabAppRoot() {
         val msg = "হিসাব শুরু হয়েছে। আপনার হিসাব বলুন।"
         voiceStatusMessage = msg
         speakBangla(msg)
-        if (!recognizerListeningState.value) {
+        if (!recognizerListening) {
             startVoiceEngineLoop()
         }
     }
@@ -1303,7 +1322,7 @@ fun HisabAppRoot() {
         val msg = "হিসাব বন্ধ করা হয়েছে।"
         voiceStatusMessage = msg
         speakBangla(msg)
-        if (!recognizerListeningState.value && hasMicPermission) {
+        if (!recognizerListening && hasMicPermission) {
             mainHandler.postDelayed({ startVoiceEngineLoop() }, 300L)
         }
     }
@@ -1365,12 +1384,12 @@ fun HisabAppRoot() {
         )
     }
 
-    val activeImportRecord: DriveAccountBackupRecord? = pendingImportBackupState.value
+    val activeImportRecord: DriveAccountBackupRecord? = pendingImportBackup
     if (showImportConfirmDialog && activeImportRecord != null) {
         AlertDialog(
             onDismissRequest = {
                 showImportConfirmDialog = false
-                pendingImportBackupState.value = null
+                pendingImportBackup = null
             },
             title = { Text("পুরোনো হিসাব ইমপোর্ট করবেন?", fontWeight = FontWeight.Bold) },
             text = {
@@ -1384,7 +1403,7 @@ fun HisabAppRoot() {
                     onClick = {
                         mergeBackupIntoCurrentLedger(activeImportRecord)
                         showImportConfirmDialog = false
-                        pendingImportBackupState.value = null
+                        pendingImportBackup = null
                         scope.launch {
                             snackbarHostState.showSnackbar("পুরোনো হিসাব ইমপোর্ট করা হয়েছে। নতুন হিসাব এর সাথে যুক্ত হবে।")
                         }
@@ -1397,7 +1416,7 @@ fun HisabAppRoot() {
                 OutlinedButton(
                     onClick = {
                         showImportConfirmDialog = false
-                        pendingImportBackupState.value = null
+                        pendingImportBackup = null
                         syncCurrentBackupToDrive(activeImportRecord.gmail)
                         scope.launch {
                             snackbarHostState.showSnackbar("নতুন হিসাব শুরু করা হয়েছে এবং ড্রাইভ ব্যাকআপ সক্রিয় আছে।")
@@ -1705,7 +1724,7 @@ fun HisabAppRoot() {
                 AppRoute.SETTINGS -> {
                     val currentSignedMail: String? = signedInGmail
                     val activeBackup: DriveAccountBackupRecord? = currentSignedMail?.let {
-                        driveBackupsState.value.get(it.lowercase(Locale.getDefault()))
+                        findDriveBackup(driveBackupsList, it)
                     }
                     SettingsManagementScreen(
                         fullName = fullName,
@@ -1733,11 +1752,9 @@ fun HisabAppRoot() {
                         },
                         onCheckImportFromDrive = {
                             val activeMail = signedInGmail ?: emailAddress
-                            val saved: DriveAccountBackupRecord? = driveBackupsState.value.get(
-                                activeMail.trim().lowercase(Locale.getDefault())
-                            )
+                            val saved: DriveAccountBackupRecord? = findDriveBackup(driveBackupsList, activeMail)
                             if (saved != null) {
-                                pendingImportBackupState.value = saved
+                                pendingImportBackup = saved
                                 showImportConfirmDialog = true
                             } else {
                                 scope.launch { snackbarHostState.showSnackbar("এই জিমেইলের জন্য কোনো পুরোনো ব্যাকআপ পাওয়া যায়নি।") }
@@ -2549,12 +2566,12 @@ private fun HiddenFormWithPaginatedListScreen(
     onSubmitSimpleEntry: (selectedOption: String, amount: Double, note: String) -> Unit,
     onSelectGroup: (GroupedEntry) -> Unit
 ) {
-    var isFormExpanded by remember { mutableStateOf(false) }
-    var selectedOption by remember(options) { mutableStateOf(options.firstOrNull() ?: "") }
-    var showAddInline by remember { mutableStateOf(false) }
-    var newOptionText by remember { mutableStateOf("") }
-    var amountText by remember { mutableStateOf("") }
-    var noteText by remember { mutableStateOf("") }
+    var isFormExpanded by remember { mutableStateOf<Boolean>(false) }
+    var selectedOption by remember(options) { mutableStateOf<String>(options.firstOrNull() ?: "") }
+    var showAddInline by remember { mutableStateOf<Boolean>(false) }
+    var newOptionText by remember { mutableStateOf<String>("") }
+    var amountText by remember { mutableStateOf<String>("") }
+    var noteText by remember { mutableStateOf<String>("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     var currentPage by remember { mutableIntStateOf(0) }
@@ -2777,17 +2794,17 @@ private fun TransactionPageScreen(
         LedgerKind.RECEIVABLE -> receivableGroups
     }
 
-    var isFormExpanded by remember(selectedTabIndex) { mutableStateOf(false) }
+    var isFormExpanded by remember(selectedTabIndex) { mutableStateOf<Boolean>(false) }
     var selectedParty by remember(currentKind, partyOptions) {
-        mutableStateOf(partyOptions.firstOrNull() ?: "")
+        mutableStateOf<String>(partyOptions.firstOrNull() ?: "")
     }
-    var showAddPartyBox by remember { mutableStateOf(false) }
-    var newPartyName by remember { mutableStateOf("") }
+    var showAddPartyBox by remember { mutableStateOf<Boolean>(false) }
+    var newPartyName by remember { mutableStateOf<String>("") }
 
-    var primaryAmountText by remember { mutableStateOf("") }
-    var isRepaymentCheckbox by remember { mutableStateOf(false) }
-    var isDepositCheckbox by remember { mutableStateOf(false) }
-    var noteText by remember { mutableStateOf("") }
+    var primaryAmountText by remember { mutableStateOf<String>("") }
+    var isRepaymentCheckbox by remember { mutableStateOf<Boolean>(false) }
+    var isDepositCheckbox by remember { mutableStateOf<Boolean>(false) }
+    var noteText by remember { mutableStateOf<String>("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     var currentPage by remember(selectedTabIndex) { mutableIntStateOf(0) }
@@ -3210,12 +3227,12 @@ private fun SettingsManagementScreen(
     onAddReceivablePerson: (String) -> Unit,
     onNotify: (String) -> Unit
 ) {
-    var nameInput by remember(fullName) { mutableStateOf(fullName) }
-    var usernameInput by remember(username) { mutableStateOf(username) }
-    var phoneInput by remember(phoneNumber) { mutableStateOf(phoneNumber) }
-    var emailInput by remember(emailAddress) { mutableStateOf(emailAddress) }
-    var dobInput by remember(birthDate) { mutableStateOf(birthDate) }
-    var wakeCmdInput by remember(wakeCommand) { mutableStateOf(wakeCommand) }
+    var nameInput by remember(fullName) { mutableStateOf<String>(fullName) }
+    var usernameInput by remember(username) { mutableStateOf<String>(username) }
+    var phoneInput by remember(phoneNumber) { mutableStateOf<String>(phoneNumber) }
+    var emailInput by remember(emailAddress) { mutableStateOf<String>(emailAddress) }
+    var dobInput by remember(birthDate) { mutableStateOf<String>(birthDate) }
+    var wakeCmdInput by remember(wakeCommand) { mutableStateOf<String>(wakeCommand) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -3384,10 +3401,10 @@ private fun CommaListWithCheckedDropdownBox(
     onAddItem: (String) -> Unit,
     wrapInCard: Boolean = true
 ) {
-    var showSelectorPanel by remember { mutableStateOf(false) }
-    var dropdownExpanded by remember { mutableStateOf(false) }
-    var selectedFromDropdown by remember(items) { mutableStateOf(items.firstOrNull() ?: "") }
-    var customInput by remember { mutableStateOf("") }
+    var showSelectorPanel by remember { mutableStateOf<Boolean>(false) }
+    var dropdownExpanded by remember { mutableStateOf<Boolean>(false) }
+    var selectedFromDropdown by remember(items) { mutableStateOf<String>(items.firstOrNull() ?: "") }
+    var customInput by remember { mutableStateOf<String>("") }
     var duplicateWarning by remember { mutableStateOf<String?>(null) }
 
     val commaFormatted = if (items.isEmpty()) "কোনো তথ্য যুক্ত করা হয়নি" else items.joinToString(", ")
@@ -3514,7 +3531,7 @@ private fun DropdownWithAddOption(
     onSelectItem: (String) -> Unit,
     onClickAddOption: () -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf<Boolean>(false) }
     Box(modifier = Modifier.fillMaxWidth()) {
         OutlinedTextField(
             value = selectedItem,
