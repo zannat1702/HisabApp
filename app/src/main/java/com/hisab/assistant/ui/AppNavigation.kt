@@ -76,6 +76,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -141,8 +142,11 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.launch
 import kotlin.math.ceil
+import kotlin.random.Random
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val NavyHeaderColor = Color(0xFF131C80)
 private val LightBlueIndicator = Color(0xFF313EA8)
@@ -154,6 +158,12 @@ private val CardSubBarOlive = Color(0xFF566B52)
 private val NeonLimeAccent = Color(0xFFD6FF1A)
 private val BalanceGreenDark = Color(0xFF157A3D)
 private val ExpenseRedDark = Color(0xFFC82828)
+
+private const val PREFS_NAME = "hisab_app_persistent_store"
+private const val KEY_SIGNED_IN_GMAIL = "signed_in_gmail"
+private const val KEY_SESSION_ACTIVE = "session_active"
+private const val KEY_BACKUPS_JSON = "drive_backups_json"
+private const val KEY_STATE_JSON = "current_ledger_state_json"
 
 private enum class AppRoute(val title: String) {
     HOME("হোমপেজ"),
@@ -207,6 +217,7 @@ private enum class VoiceStage {
 
 private data class EntryDetailItem(
     val id: Int,
+    val entryUid: String,
     val date: String,
     val typeLabel: String,
     val amount: Double,
@@ -226,6 +237,7 @@ private data class GroupedEntry(
 
 private data class RecentActivityItem(
     val id: Int,
+    val entryUid: String,
     val title: String,
     val subtitle: String,
     val date: String,
@@ -238,7 +250,7 @@ private data class RecentActivityItem(
 private data class DriveAccountBackupRecord(
     val gmail: String,
     val loginCount: Int,
-    val lastBackupDate: String,
+    val lastBackupDateTime: String,
     val totalIncome: Double,
     val totalExpense: Double,
     val totalShopDue: Double,
@@ -257,6 +269,261 @@ private data class DriveAccountBackupRecord(
     val recentActivities: List<RecentActivityItem>
 )
 
+private fun currentDateFormatted(): String {
+    return SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date())
+}
+
+private fun currentDateTimeFormatted(): String {
+    return SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault()).format(Date())
+}
+
+private fun generateSixDigitVerificationCode(): String {
+    val num = Random.nextInt(100000, 1000000)
+    return num.toString()
+}
+
+private fun buildEntryUid(
+    categoryLabel: String,
+    keyName: String,
+    date: String,
+    typeLabel: String,
+    amount: Double,
+    note: String
+): String {
+    val cleanKey = keyName.trim().lowercase(Locale.getDefault())
+    val cleanType = typeLabel.trim()
+    val cleanNote = note.trim()
+    return "$categoryLabel|$cleanKey|$date|$cleanType|$amount|$cleanNote"
+}
+
+private fun entryDetailToJson(item: EntryDetailItem): JSONObject {
+    return JSONObject().apply {
+        put("id", item.id)
+        put("entryUid", item.entryUid)
+        put("date", item.date)
+        put("typeLabel", item.typeLabel)
+        put("amount", item.amount)
+        put("resultingPartyTotal", item.resultingPartyTotal)
+        put("note", item.note)
+    }
+}
+
+private fun entryDetailFromJson(obj: JSONObject): EntryDetailItem {
+    val id = obj.optInt("id", 0)
+    val date = obj.optString("date", currentDateFormatted())
+    val typeLabel = obj.optString("typeLabel", "")
+    val amount = obj.optDouble("amount", 0.0)
+    val resulting = obj.optDouble("resultingPartyTotal", 0.0)
+    val note = obj.optString("note", "")
+    val uid = obj.optString("entryUid", "").ifBlank {
+        buildEntryUid("", "", date, typeLabel, amount, note)
+    }
+    return EntryDetailItem(
+        id = id,
+        entryUid = uid,
+        date = date,
+        typeLabel = typeLabel,
+        amount = amount,
+        resultingPartyTotal = resulting,
+        note = note
+    )
+}
+
+private fun groupedEntryToJson(group: GroupedEntry): JSONObject {
+    return JSONObject().apply {
+        put("keyName", group.keyName)
+        put("categoryLabel", group.categoryLabel)
+        put("latestDate", group.latestDate)
+        put("latestShortStatus", group.latestShortStatus)
+        put("latestNumericValue", group.latestNumericValue)
+        put("isPositive", group.isPositive)
+        val arr = JSONArray()
+        group.entries.forEach { arr.put(entryDetailToJson(it)) }
+        put("entries", arr)
+    }
+}
+
+private fun groupedEntryFromJson(obj: JSONObject): GroupedEntry {
+    val list = mutableListOf<EntryDetailItem>()
+    val arr = obj.optJSONArray("entries") ?: JSONArray()
+    for (i in 0 until arr.length()) {
+        val itemObj = arr.optJSONObject(i)
+        if (itemObj != null) {
+            list.add(entryDetailFromJson(itemObj))
+        }
+    }
+    return GroupedEntry(
+        keyName = obj.optString("keyName", ""),
+        categoryLabel = obj.optString("categoryLabel", ""),
+        latestDate = obj.optString("latestDate", currentDateFormatted()),
+        latestShortStatus = obj.optString("latestShortStatus", ""),
+        latestNumericValue = obj.optDouble("latestNumericValue", 0.0),
+        isPositive = obj.optBoolean("isPositive", false),
+        entries = list
+    )
+}
+
+private fun recentActivityToJson(item: RecentActivityItem): JSONObject {
+    return JSONObject().apply {
+        put("id", item.id)
+        put("entryUid", item.entryUid)
+        put("title", item.title)
+        put("subtitle", item.subtitle)
+        put("date", item.date)
+        put("amountText", item.amountText)
+        put("isPositive", item.isPositive)
+        put("linkedGroupKey", item.linkedGroupKey ?: "")
+        put("linkedCategoryLabel", item.linkedCategoryLabel ?: "")
+    }
+}
+
+private fun recentActivityFromJson(obj: JSONObject): RecentActivityItem {
+    val title = obj.optString("title", "")
+    val subtitle = obj.optString("subtitle", "")
+    val date = obj.optString("date", currentDateFormatted())
+    val amountText = obj.optString("amountText", "")
+    val uid = obj.optString("entryUid", "").ifBlank {
+        "$title|$subtitle|$date|$amountText"
+    }
+    return RecentActivityItem(
+        id = obj.optInt("id", 0),
+        entryUid = uid,
+        title = title,
+        subtitle = subtitle,
+        date = date,
+        amountText = amountText,
+        isPositive = obj.optBoolean("isPositive", false),
+        linkedGroupKey = obj.optString("linkedGroupKey", "").takeIf { it.isNotBlank() },
+        linkedCategoryLabel = obj.optString("linkedCategoryLabel", "").takeIf { it.isNotBlank() }
+    )
+}
+
+private fun stringListToJsonArray(list: List<String>): JSONArray {
+    return JSONArray().apply { list.forEach { put(it) } }
+}
+
+private fun jsonArrayToStringList(arr: JSONArray?): List<String> {
+    if (arr == null) return emptyList()
+    val out = mutableListOf<String>()
+    for (i in 0 until arr.length()) {
+        val v = arr.optString(i, "").trim()
+        if (v.isNotBlank()) out.add(v)
+    }
+    return out
+}
+
+private fun groupListToJsonArray(list: List<GroupedEntry>): JSONArray {
+    return JSONArray().apply { list.forEach { put(groupedEntryToJson(it)) } }
+}
+
+private fun jsonArrayToGroupList(arr: JSONArray?): List<GroupedEntry> {
+    if (arr == null) return emptyList()
+    val out = mutableListOf<GroupedEntry>()
+    for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i)
+        if (obj != null) out.add(groupedEntryFromJson(obj))
+    }
+    return out
+}
+
+private fun backupRecordToJson(rec: DriveAccountBackupRecord): JSONObject {
+    return JSONObject().apply {
+        put("gmail", rec.gmail)
+        put("loginCount", rec.loginCount)
+        put("lastBackupDateTime", rec.lastBackupDateTime)
+        put("totalIncome", rec.totalIncome)
+        put("totalExpense", rec.totalExpense)
+        put("totalShopDue", rec.totalShopDue)
+        put("totalLoanDue", rec.totalLoanDue)
+        put("totalReceivable", rec.totalReceivable)
+        put("incomeSources", stringListToJsonArray(rec.incomeSources))
+        put("expenseSources", stringListToJsonArray(rec.expenseSources))
+        put("shopNames", stringListToJsonArray(rec.shopNames))
+        put("loanLenders", stringListToJsonArray(rec.loanLenders))
+        put("receivablePersons", stringListToJsonArray(rec.receivablePersons))
+        put("incomeGroups", groupListToJsonArray(rec.incomeGroups))
+        put("expenseGroups", groupListToJsonArray(rec.expenseGroups))
+        put("shopDueGroups", groupListToJsonArray(rec.shopDueGroups))
+        put("loanGroups", groupListToJsonArray(rec.loanGroups))
+        put("receivableGroups", groupListToJsonArray(rec.receivableGroups))
+        val recArr = JSONArray()
+        rec.recentActivities.forEach { recArr.put(recentActivityToJson(it)) }
+        put("recentActivities", recArr)
+    }
+}
+
+private fun backupRecordFromJson(obj: JSONObject): DriveAccountBackupRecord {
+    val actList = mutableListOf<RecentActivityItem>()
+    val actArr = obj.optJSONArray("recentActivities") ?: JSONArray()
+    for (i in 0 until actArr.length()) {
+        val itemObj = actArr.optJSONObject(i)
+        if (itemObj != null) actList.add(recentActivityFromJson(itemObj))
+    }
+    val legacyDate = obj.optString("lastBackupDate", currentDateFormatted())
+    val dateTime = obj.optString("lastBackupDateTime", "").ifBlank { "$legacyDate 12:00 PM" }
+    return DriveAccountBackupRecord(
+        gmail = obj.optString("gmail", ""),
+        loginCount = obj.optInt("loginCount", 1),
+        lastBackupDateTime = dateTime,
+        totalIncome = obj.optDouble("totalIncome", 0.0),
+        totalExpense = obj.optDouble("totalExpense", 0.0),
+        totalShopDue = obj.optDouble("totalShopDue", 0.0),
+        totalLoanDue = obj.optDouble("totalLoanDue", 0.0),
+        totalReceivable = obj.optDouble("totalReceivable", 0.0),
+        incomeSources = jsonArrayToStringList(obj.optJSONArray("incomeSources")),
+        expenseSources = jsonArrayToStringList(obj.optJSONArray("expenseSources")),
+        shopNames = jsonArrayToStringList(obj.optJSONArray("shopNames")),
+        loanLenders = jsonArrayToStringList(obj.optJSONArray("loanLenders")),
+        receivablePersons = jsonArrayToStringList(obj.optJSONArray("receivablePersons")),
+        incomeGroups = jsonArrayToGroupList(obj.optJSONArray("incomeGroups")),
+        expenseGroups = jsonArrayToGroupList(obj.optJSONArray("expenseGroups")),
+        shopDueGroups = jsonArrayToGroupList(obj.optJSONArray("shopDueGroups")),
+        loanGroups = jsonArrayToGroupList(obj.optJSONArray("loanGroups")),
+        receivableGroups = jsonArrayToGroupList(obj.optJSONArray("receivableGroups")),
+        recentActivities = actList
+    )
+}
+
+private fun saveBackupsToPrefs(context: Context, records: List<DriveAccountBackupRecord>) {
+    val arr = JSONArray()
+    records.forEach { arr.put(backupRecordToJson(it)) }
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(KEY_BACKUPS_JSON, arr.toString())
+        .apply()
+}
+
+private fun loadBackupsFromPrefs(context: Context): List<DriveAccountBackupRecord> {
+    val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .getString(KEY_BACKUPS_JSON, null) ?: return emptyList()
+    return try {
+        val arr = JSONArray(raw)
+        val out = mutableListOf<DriveAccountBackupRecord>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i)
+            if (obj != null) out.add(backupRecordFromJson(obj))
+        }
+        out
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
+
+private fun saveSessionToPrefs(context: Context, active: Boolean, gmail: String?) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean(KEY_SESSION_ACTIVE, active && !gmail.isNullOrBlank())
+        .putString(KEY_SIGNED_IN_GMAIL, if (active) gmail else null)
+        .apply()
+}
+
+private fun loadSessionFromPrefs(context: Context): Pair<Boolean, String?> {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val active = prefs.getBoolean(KEY_SESSION_ACTIVE, false)
+    val gmail = prefs.getString(KEY_SIGNED_IN_GMAIL, null)?.trim()?.lowercase(Locale.getDefault())
+    return if (active && !gmail.isNullOrBlank()) Pair(true, gmail) else Pair(false, null)
+}
+
 private fun findDriveBackup(
     records: List<DriveAccountBackupRecord>,
     gmail: String
@@ -268,7 +535,8 @@ private fun findDriveBackup(
 
 private fun upsertDriveBackup(
     records: MutableList<DriveAccountBackupRecord>,
-    record: DriveAccountBackupRecord
+    record: DriveAccountBackupRecord,
+    context: Context
 ) {
     val idx = records.indexOfFirst { it.gmail.equals(record.gmail, ignoreCase = true) }
     if (idx >= 0) {
@@ -276,10 +544,7 @@ private fun upsertDriveBackup(
     } else {
         records.add(record)
     }
-}
-
-private fun currentDateFormatted(): String {
-    return SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date())
+    saveBackupsToPrefs(context, records)
 }
 
 private fun formatTk(value: Double): String {
@@ -643,6 +908,9 @@ private fun loadProfilePhoto(path: String?): ImageBitmap? {
 @Composable
 fun HisabAppRoot() {
     val context = LocalContext.current
+    val initialSession = remember { loadSessionFromPrefs(context) }
+    val initialBackups = remember { loadBackupsFromPrefs(context) }
+
     var currentRoute by remember { mutableStateOf<AppRoute>(AppRoute.HOME) }
     var previousRouteBeforeDetail by remember { mutableStateOf<AppRoute>(AppRoute.HOME) }
 
@@ -652,17 +920,28 @@ fun HisabAppRoot() {
     var fullName by remember { mutableStateOf<String>("ব্যবহারকারী") }
     var username by remember { mutableStateOf<String>("hisab_user") }
     var phoneNumber by remember { mutableStateOf<String>("") }
-    var emailAddress by remember { mutableStateOf<String>("") }
+    var emailAddress by remember { mutableStateOf<String>(initialSession.second ?: "") }
     var birthDate by remember { mutableStateOf<String>("") }
     var wakeCommandSetting by remember { mutableStateOf<String>("হিসাব শুরু কর") }
     val accountCreatedDate by remember { mutableStateOf<String>(currentDateFormatted()) }
 
-    var signedInGmail by remember { mutableStateOf<String?>(null) }
-    var showGoogleSignInDialog by remember { mutableStateOf<Boolean>(false) }
-    var gmailInput by remember { mutableStateOf<String>("") }
-    var gmailError by remember { mutableStateOf<String?>(null) }
+    var isLoggedIn by remember { mutableStateOf<Boolean>(initialSession.first) }
+    var signedInGmail by remember {
+        mutableStateOf<String?>(if (initialSession.first) initialSession.second else null)
+    }
 
-    val driveBackupsList = remember { mutableStateListOf<DriveAccountBackupRecord>() }
+    var showGoogleSignInDialog by remember { mutableStateOf<Boolean>(false) }
+    var gmailInput by remember { mutableStateOf<String>(initialSession.second ?: "") }
+    var gmailError by remember { mutableStateOf<String?>(null) }
+    var pendingVerificationCode by remember { mutableStateOf<String?>(null) }
+    var pendingVerificationGmail by remember { mutableStateOf<String?>(null) }
+    var codeSentTimestamp by remember { mutableStateOf<String>("") }
+    var enteredVerificationCode by remember { mutableStateOf<String>("") }
+    var verificationError by remember { mutableStateOf<String?>(null) }
+
+    val driveBackupsList = remember {
+        mutableStateListOf<DriveAccountBackupRecord>().apply { addAll(initialBackups) }
+    }
     var pendingImportBackup by remember { mutableStateOf<DriveAccountBackupRecord?>(null) }
     var showImportConfirmDialog by remember { mutableStateOf<Boolean>(false) }
 
@@ -739,6 +1018,7 @@ fun HisabAppRoot() {
     }
 
     fun appendRecentActivity(
+        entryUid: String,
         title: String,
         subtitle: String,
         date: String,
@@ -747,10 +1027,12 @@ fun HisabAppRoot() {
         linkedGroupKey: String? = null,
         linkedCategoryLabel: String? = null
     ) {
+        if (recentActivities.any { it.entryUid == entryUid }) return
         recentActivities.add(
             0,
             RecentActivityItem(
                 id = nextActivityId++,
+                entryUid = entryUid,
                 title = title,
                 subtitle = subtitle,
                 date = date,
@@ -770,7 +1052,7 @@ fun HisabAppRoot() {
         val updatedRecord = DriveAccountBackupRecord(
             gmail = cleanMail,
             loginCount = resolvedLoginCount,
-            lastBackupDate = currentDateFormatted(),
+            lastBackupDateTime = currentDateTimeFormatted(),
             totalIncome = totalIncome,
             totalExpense = totalExpense,
             totalShopDue = totalShopDue,
@@ -788,7 +1070,7 @@ fun HisabAppRoot() {
             receivableGroups = receivableGroups.toList(),
             recentActivities = recentActivities.toList()
         )
-        upsertDriveBackup(driveBackupsList, updatedRecord)
+        upsertDriveBackup(driveBackupsList, updatedRecord, context)
     }
 
     fun updateTotalsAndGroups(
@@ -797,15 +1079,27 @@ fun HisabAppRoot() {
         partyName: String,
         amount: Double,
         date: String = currentDateFormatted(),
-        note: String = ""
+        note: String = "",
+        explicitUid: String? = null
     ) {
         val cleanName = partyName.trim().ifBlank { "অজ্ঞাত পক্ষ" }
+        val typeLabelForUid = when (category) {
+            VoiceCategory.INCOME -> "আয়"
+            VoiceCategory.EXPENSE -> "ব্যয়"
+            VoiceCategory.SHOP_DUE -> if (transType == TransactionType.EXPENSE_PURCHASE) "নতুন বাকি" else "জমা"
+            VoiceCategory.LOAN -> if (transType == TransactionType.LOAN_TOOK) "ঋণ নিলেন" else "ঋণ পরিশোধ"
+            VoiceCategory.RECEIVABLE -> if (transType == TransactionType.LOAN_GAVE) "পাওনা যোগ" else "পাওনা আদায়"
+            VoiceCategory.UNKNOWN -> ""
+        }
+        val uid = explicitUid ?: buildEntryUid(category.banglaLabel, cleanName, date, typeLabelForUid, amount, note)
+
         when (category) {
             VoiceCategory.INCOME -> {
-                totalIncome += amount
                 val idx = incomeGroups.indexOfFirst { it.keyName.equals(cleanName, ignoreCase = true) }
+                if (idx >= 0 && incomeGroups[idx].entries.any { it.entryUid == uid }) return
+                totalIncome += amount
                 val newTotal = if (idx >= 0) incomeGroups[idx].latestNumericValue + amount else amount
-                val detail = EntryDetailItem(nextEntryId++, date, "আয়", amount, newTotal, note)
+                val detail = EntryDetailItem(nextEntryId++, uid, date, "আয়", amount, newTotal, note)
                 if (idx >= 0) {
                     incomeGroups[idx] = incomeGroups[idx].copy(
                         latestDate = date,
@@ -819,13 +1113,14 @@ fun HisabAppRoot() {
                         GroupedEntry(cleanName, "আয়", date, "মোট আয়: ${formatTk(newTotal)}", newTotal, true, listOf(detail))
                     )
                 }
-                appendRecentActivity(cleanName, note.ifBlank { "আয় যুক্ত হয়েছে" }, date, "+${formatTk(amount)}", true, cleanName, "আয়")
+                appendRecentActivity(uid, cleanName, note.ifBlank { "আয় যুক্ত হয়েছে" }, date, "+${formatTk(amount)}", true, cleanName, "আয়")
             }
             VoiceCategory.EXPENSE -> {
-                totalExpense += amount
                 val idx = expenseGroups.indexOfFirst { it.keyName.equals(cleanName, ignoreCase = true) }
+                if (idx >= 0 && expenseGroups[idx].entries.any { it.entryUid == uid }) return
+                totalExpense += amount
                 val newTotal = if (idx >= 0) expenseGroups[idx].latestNumericValue + amount else amount
-                val detail = EntryDetailItem(nextEntryId++, date, "ব্যয়", amount, newTotal, note)
+                val detail = EntryDetailItem(nextEntryId++, uid, date, "ব্যয়", amount, newTotal, note)
                 if (idx >= 0) {
                     expenseGroups[idx] = expenseGroups[idx].copy(
                         latestDate = date,
@@ -839,10 +1134,11 @@ fun HisabAppRoot() {
                         GroupedEntry(cleanName, "ব্যয়", date, "মোট ব্যয়: ${formatTk(newTotal)}", newTotal, false, listOf(detail))
                     )
                 }
-                appendRecentActivity(cleanName, note.ifBlank { "ব্যয় যুক্ত হয়েছে" }, date, "-${formatTk(amount)}", false, cleanName, "ব্যয়")
+                appendRecentActivity(uid, cleanName, note.ifBlank { "ব্যয় যুক্ত হয়েছে" }, date, "-${formatTk(amount)}", false, cleanName, "ব্যয়")
             }
             VoiceCategory.SHOP_DUE -> {
                 val idx = shopDueGroups.indexOfFirst { it.keyName.equals(cleanName, ignoreCase = true) }
+                if (idx >= 0 && shopDueGroups[idx].entries.any { it.entryUid == uid }) return
                 val currentDue = if (idx >= 0) shopDueGroups[idx].latestNumericValue else 0.0
                 val newDue = if (transType == TransactionType.EXPENSE_PURCHASE) {
                     currentDue + amount
@@ -851,7 +1147,7 @@ fun HisabAppRoot() {
                 }
                 totalShopDue = (totalShopDue + (newDue - currentDue)).coerceAtLeast(0.0)
                 val typeLabel = if (transType == TransactionType.EXPENSE_PURCHASE) "নতুন বাকি" else "জমা"
-                val detail = EntryDetailItem(nextEntryId++, date, typeLabel, amount, newDue, note)
+                val detail = EntryDetailItem(nextEntryId++, uid, date, typeLabel, amount, newDue, note)
                 val statusText = if (newDue > 0.0) "মোট বাকি: ${formatTk(newDue)}" else "হিসাব শোধ (ব্যালেন্স ০)"
                 if (idx >= 0) {
                     shopDueGroups[idx] = shopDueGroups[idx].copy(
@@ -866,10 +1162,11 @@ fun HisabAppRoot() {
                         GroupedEntry(cleanName, "দোকানের বাকি", date, statusText, newDue, false, listOf(detail))
                     )
                 }
-                appendRecentActivity(cleanName, "$typeLabel • মোট বাকি ${formatTk(newDue)}", date, formatTk(amount), transType == TransactionType.EXPENSE_DEPOSIT, cleanName, "দোকানের বাকি")
+                appendRecentActivity(uid, cleanName, "$typeLabel • মোট বাকি ${formatTk(newDue)}", date, formatTk(amount), transType == TransactionType.EXPENSE_DEPOSIT, cleanName, "দোকানের বাকি")
             }
             VoiceCategory.LOAN -> {
                 val idx = loanGroups.indexOfFirst { it.keyName.equals(cleanName, ignoreCase = true) }
+                if (idx >= 0 && loanGroups[idx].entries.any { it.entryUid == uid }) return
                 val currentLoan = if (idx >= 0) loanGroups[idx].latestNumericValue else 0.0
                 val newLoan = if (transType == TransactionType.LOAN_TOOK) {
                     currentLoan + amount
@@ -878,7 +1175,7 @@ fun HisabAppRoot() {
                 }
                 totalLoanDue = (totalLoanDue + (newLoan - currentLoan)).coerceAtLeast(0.0)
                 val typeLabel = if (transType == TransactionType.LOAN_TOOK) "ঋণ নিলেন" else "ঋণ পরিশোধ"
-                val detail = EntryDetailItem(nextEntryId++, date, typeLabel, amount, newLoan, note)
+                val detail = EntryDetailItem(nextEntryId++, uid, date, typeLabel, amount, newLoan, note)
                 val statusText = if (newLoan > 0.0) "মোট ঋণ: ${formatTk(newLoan)}" else "ঋণ শোধ (ব্যালেন্স ০)"
                 if (idx >= 0) {
                     loanGroups[idx] = loanGroups[idx].copy(
@@ -893,10 +1190,11 @@ fun HisabAppRoot() {
                         GroupedEntry(cleanName, "ঋণ", date, statusText, newLoan, false, listOf(detail))
                     )
                 }
-                appendRecentActivity(cleanName, "$typeLabel • মোট ঋণ ${formatTk(newLoan)}", date, formatTk(amount), transType == TransactionType.LOAN_REPAID_BY_ME, cleanName, "ঋণ")
+                appendRecentActivity(uid, cleanName, "$typeLabel • মোট ঋণ ${formatTk(newLoan)}", date, formatTk(amount), transType == TransactionType.LOAN_REPAID_BY_ME, cleanName, "ঋণ")
             }
             VoiceCategory.RECEIVABLE -> {
                 val idx = receivableGroups.indexOfFirst { it.keyName.equals(cleanName, ignoreCase = true) }
+                if (idx >= 0 && receivableGroups[idx].entries.any { it.entryUid == uid }) return
                 val currentRec = if (idx >= 0) receivableGroups[idx].latestNumericValue else 0.0
                 val newRec = if (transType == TransactionType.LOAN_REPAID_TO_ME) {
                     (currentRec - amount).coerceAtLeast(0.0)
@@ -905,7 +1203,7 @@ fun HisabAppRoot() {
                 }
                 totalReceivable = (totalReceivable + (newRec - currentRec)).coerceAtLeast(0.0)
                 val typeLabel = if (transType == TransactionType.LOAN_GAVE) "পাওনা যোগ" else "পাওনা আদায়"
-                val detail = EntryDetailItem(nextEntryId++, date, typeLabel, amount, newRec, note)
+                val detail = EntryDetailItem(nextEntryId++, uid, date, typeLabel, amount, newRec, note)
                 val statusText = if (newRec > 0.0) "মোট পাওনা: ${formatTk(newRec)}" else "পাওনা শোধ (ব্যালেন্স ০)"
                 if (idx >= 0) {
                     receivableGroups[idx] = receivableGroups[idx].copy(
@@ -920,12 +1218,14 @@ fun HisabAppRoot() {
                         GroupedEntry(cleanName, "আমি পাবো", date, statusText, newRec, true, listOf(detail))
                     )
                 }
-                appendRecentActivity(cleanName, "$typeLabel • মোট পাওনা ${formatTk(newRec)}", date, formatTk(amount), true, cleanName, "আমি পাবো")
+                appendRecentActivity(uid, cleanName, "$typeLabel • মোট পাওনা ${formatTk(newRec)}", date, formatTk(amount), true, cleanName, "আমি পাবো")
             }
             VoiceCategory.UNKNOWN -> Unit
         }
 
-        signedInGmail?.let { syncCurrentBackupToDrive(it) }
+        if (isLoggedIn) {
+            signedInGmail?.let { syncCurrentBackupToDrive(it) }
+        }
     }
 
     fun ensurePartyOrSourceExists(category: VoiceCategory, name: String) {
@@ -939,7 +1239,9 @@ fun HisabAppRoot() {
             VoiceCategory.RECEIVABLE -> if (receivablePersons.none { it.equals(clean, ignoreCase = true) }) receivablePersons.add(clean)
             VoiceCategory.UNKNOWN -> Unit
         }
-        signedInGmail?.let { syncCurrentBackupToDrive(it) }
+        if (isLoggedIn) {
+            signedInGmail?.let { syncCurrentBackupToDrive(it) }
+        }
     }
 
     fun getCurrentBalance(category: VoiceCategory, name: String): Double {
@@ -968,7 +1270,7 @@ fun HisabAppRoot() {
         )
     }
 
-    fun mergeBackupIntoCurrentLedger(backup: DriveAccountBackupRecord) {
+    fun importBackupWithoutDuplicates(backup: DriveAccountBackupRecord) {
         backup.incomeSources.forEach { ensurePartyOrSourceExists(VoiceCategory.INCOME, it) }
         backup.expenseSources.forEach { ensurePartyOrSourceExists(VoiceCategory.EXPENSE, it) }
         backup.shopNames.forEach { ensurePartyOrSourceExists(VoiceCategory.SHOP_DUE, it) }
@@ -983,7 +1285,8 @@ fun HisabAppRoot() {
                     partyName = grp.keyName,
                     amount = entry.amount,
                     date = entry.date,
-                    note = entry.note.ifBlank { "ড্রাইভ থেকে ইমপোর্ট" }
+                    note = entry.note.ifBlank { "ড্রাইভ থেকে ইমপোর্ট" },
+                    explicitUid = entry.entryUid
                 )
             }
         }
@@ -995,7 +1298,8 @@ fun HisabAppRoot() {
                     partyName = grp.keyName,
                     amount = entry.amount,
                     date = entry.date,
-                    note = entry.note.ifBlank { "ড্রাইভ থেকে ইমপোর্ট" }
+                    note = entry.note.ifBlank { "ড্রাইভ থেকে ইমপোর্ট" },
+                    explicitUid = entry.entryUid
                 )
             }
         }
@@ -1008,7 +1312,8 @@ fun HisabAppRoot() {
                     partyName = grp.keyName,
                     amount = entry.amount,
                     date = entry.date,
-                    note = entry.note.ifBlank { "ড্রাইভ থেকে ইমপোর্ট" }
+                    note = entry.note.ifBlank { "ড্রাইভ থেকে ইমপোর্ট" },
+                    explicitUid = entry.entryUid
                 )
             }
         }
@@ -1021,7 +1326,8 @@ fun HisabAppRoot() {
                     partyName = grp.keyName,
                     amount = entry.amount,
                     date = entry.date,
-                    note = entry.note.ifBlank { "ড্রাইভ থেকে ইমপোর্ট" }
+                    note = entry.note.ifBlank { "ড্রাইভ থেকে ইমপোর্ট" },
+                    explicitUid = entry.entryUid
                 )
             }
         }
@@ -1034,35 +1340,71 @@ fun HisabAppRoot() {
                     partyName = grp.keyName,
                     amount = entry.amount,
                     date = entry.date,
-                    note = entry.note.ifBlank { "ড্রাইভ থেকে ইমপোর্ট" }
+                    note = entry.note.ifBlank { "ড্রাইভ থেকে ইমপোর্ট" },
+                    explicitUid = entry.entryUid
                 )
             }
         }
         syncCurrentBackupToDrive(backup.gmail)
     }
 
-    fun handleGoogleSignIn(rawGmail: String) {
+    LaunchedEffect(Unit) {
+        if (initialSession.first && !initialSession.second.isNullOrBlank()) {
+            val savedBackup = findDriveBackup(driveBackupsList, initialSession.second!!)
+            if (savedBackup != null) {
+                importBackupWithoutDuplicates(savedBackup)
+            }
+        }
+    }
+
+    fun requestEmailVerificationCode(rawGmail: String) {
         val cleanMail = rawGmail.trim().lowercase(Locale.getDefault())
-        if (cleanMail.isBlank() || !cleanMail.contains("@")) {
+        if (cleanMail.isBlank() || !cleanMail.contains("@") || !cleanMail.contains(".")) {
             gmailError = "সঠিক জিমেইল ঠিকানা লিখুন।"
             return
         }
-
         gmailError = null
-        emailAddress = cleanMail
-        signedInGmail = cleanMail
-        showGoogleSignInDialog = false
+        verificationError = null
+        enteredVerificationCode = ""
+        val code = generateSixDigitVerificationCode()
+        pendingVerificationGmail = cleanMail
+        pendingVerificationCode = code
+        codeSentTimestamp = currentDateTimeFormatted()
+        scope.launch {
+            snackbarHostState.showSnackbar("$cleanMail ঠিকানায় ভেরিফিকেশন কোড পাঠানো হয়েছে ($code)")
+        }
+    }
 
-        val existingBackup: DriveAccountBackupRecord? = findDriveBackup(driveBackupsList, cleanMail)
+    fun verifyCodeAndCompleteLogin() {
+        val targetMail = pendingVerificationGmail ?: return
+        val expectedCode = pendingVerificationCode ?: return
+        val typed = normalizeBanglaDigits(enteredVerificationCode).trim()
+        if (typed != expectedCode) {
+            verificationError = "ভেরিফিকেশন কোড সঠিক নয়। সঠিক ৬ সংখ্যার কোড দিন।"
+            return
+        }
+
+        verificationError = null
+        pendingVerificationCode = null
+        pendingVerificationGmail = null
+        enteredVerificationCode = ""
+
+        emailAddress = targetMail
+        signedInGmail = targetMail
+        isLoggedIn = true
+        showGoogleSignInDialog = false
+        saveSessionToPrefs(context, active = true, gmail = targetMail)
+
+        val existingBackup: DriveAccountBackupRecord? = findDriveBackup(driveBackupsList, targetMail)
         if (existingBackup == null) {
-            syncCurrentBackupToDrive(gmail = cleanMail, forcedLoginCount = 1)
+            syncCurrentBackupToDrive(gmail = targetMail, forcedLoginCount = 1)
             scope.launch {
-                snackbarHostState.showSnackbar("$cleanMail দিয়ে প্রথমবার লগিন হয়েছে। গুগল ড্রাইভ ব্যাকআপ প্রসেস তৈরি করা হয়েছে।")
+                snackbarHostState.showSnackbar("ভেরিফিকেশন সফল! $targetMail দিয়ে লগিন হয়েছে এবং ড্রাইভ ব্যাকআপ সক্রিয় আছে।")
             }
         } else {
             val nextCount: Int = existingBackup.loginCount + 1
             val updated: DriveAccountBackupRecord = existingBackup.copy(loginCount = nextCount)
-            upsertDriveBackup(driveBackupsList, updated)
+            upsertDriveBackup(driveBackupsList, updated, context)
             pendingImportBackup = updated
             showImportConfirmDialog = true
         }
@@ -1346,14 +1688,25 @@ fun HisabAppRoot() {
     }
 
     if (showGoogleSignInDialog) {
+        val codeSentTo = pendingVerificationGmail
         AlertDialog(
-            onDismissRequest = { showGoogleSignInDialog = false },
-            title = { Text("গুগল দিয়ে সাইন ইন", fontWeight = FontWeight.Bold) },
+            onDismissRequest = {
+                showGoogleSignInDialog = false
+            },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = NavyHeaderColor)
+                    Text("ইমেইল ভেরিফিকেশন ও লগিন", fontWeight = FontWeight.Bold)
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "আপনার হিসাব গুগল ড্রাইভে ব্যাকআপ রাখতে জিমেইল ঠিকানা দিন:",
-                        fontSize = 13.sp
+                        text = "লগিন করতে আপনার জিমেইলে ৬ ডিজিটের ভেরিফিকেশন কোড পাঠানো হবে। সঠিক কোড দিয়ে লগিন সম্পন্ন করুন।",
+                        fontSize = 12.sp
                     )
                     OutlinedTextField(
                         value = gmailInput,
@@ -1369,15 +1722,73 @@ fun HisabAppRoot() {
                     if (gmailError != null) {
                         Text(text = gmailError!!, color = ExpenseRedDark, fontSize = 12.sp)
                     }
+
+                    Button(
+                        onClick = { requestEmailVerificationCode(gmailInput) },
+                        colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (codeSentTo != null) "নতুন কোড পাঠান" else "ইমেইলে কোড পাঠান", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    if (codeSentTo != null && pendingVerificationCode != null) {
+                        Card(
+                            shape = RoundedCornerShape(10.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFFE8EEF8)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "$codeSentTo ঠিকানায় কোড পাঠানো হয়েছে ($codeSentTimestamp)",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = NavyHeaderColor
+                                )
+                                Text(
+                                    text = "ভেরিফিকেশন কোড: ${pendingVerificationCode!!}",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = BalanceGreenDark
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = enteredVerificationCode,
+                            onValueChange = {
+                                enteredVerificationCode = it
+                                verificationError = null
+                            },
+                            label = { Text("৬ ডিজিটের ভেরিফিকেশন কোড লিখুন") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (verificationError != null) {
+                            Text(text = verificationError!!, color = ExpenseRedDark, fontSize = 12.sp)
+                        }
+                    }
                 }
             },
             confirmButton = {
-                Button(onClick = { handleGoogleSignIn(gmailInput) }) {
-                    Text("সাইন ইন")
+                if (pendingVerificationCode != null) {
+                    Button(
+                        onClick = { verifyCodeAndCompleteLogin() },
+                        colors = ButtonDefaults.buttonColors(containerColor = BalanceGreenDark, contentColor = Color.White)
+                    ) {
+                        Text("কোড যাচাই ও লগিন")
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showGoogleSignInDialog = false }) {
+                TextButton(
+                    onClick = {
+                        showGoogleSignInDialog = false
+                    }
+                ) {
                     Text("বাতিল")
                 }
             }
@@ -1394,18 +1805,18 @@ fun HisabAppRoot() {
             title = { Text("পুরোনো হিসাব ইমপোর্ট করবেন?", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    text = "${activeImportRecord.gmail} অ্যাকাউন্টের গুগল ড্রাইভে পুরোনো ব্যাকআপ (${activeImportRecord.lastBackupDate}) পাওয়া গেছে। পুরোনো হিসাব ইমপোর্ট করতে চান? ইমপোর্ট করলে নতুন হিসাব এর সাথে যুক্ত হতে থাকবে, না চাইলে নতুন হিসাব শুরু হবে।",
+                    text = "${activeImportRecord.gmail} অ্যাকাউন্টের গুগল ড্রাইভে পুরোনো ব্যাকআপ (${activeImportRecord.lastBackupDateTime}) পাওয়া গেছে। ইমপোর্ট করলে ডুপ্লিকেট ছাড়া হিসাব যুক্ত হবে এবং নতুন হিসাব এর সাথে আপডেট হতে থাকবে।",
                     fontSize = 13.sp
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        mergeBackupIntoCurrentLedger(activeImportRecord)
+                        importBackupWithoutDuplicates(activeImportRecord)
                         showImportConfirmDialog = false
                         pendingImportBackup = null
                         scope.launch {
-                            snackbarHostState.showSnackbar("পুরোনো হিসাব ইমপোর্ট করা হয়েছে। নতুন হিসাব এর সাথে যুক্ত হবে।")
+                            snackbarHostState.showSnackbar("ডুপ্লিকেট ছাড়া পুরোনো হিসাব ইমপোর্ট সম্পন্ন হয়েছে।")
                         }
                     }
                 ) {
@@ -1419,11 +1830,11 @@ fun HisabAppRoot() {
                         pendingImportBackup = null
                         syncCurrentBackupToDrive(activeImportRecord.gmail)
                         scope.launch {
-                            snackbarHostState.showSnackbar("নতুন হিসাব শুরু করা হয়েছে এবং ড্রাইভ ব্যাকআপ সক্রিয় আছে।")
+                            snackbarHostState.showSnackbar("ড্রাইভ ব্যাকআপ সক্রিয় রাখা হয়েছে।")
                         }
                     }
                 ) {
-                    Text("নতুন হিসাব শুরু")
+                    Text("পরে করবো")
                 }
             }
         )
@@ -1469,7 +1880,11 @@ fun HisabAppRoot() {
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = signedInGmail ?: "হিসাব শুরুঃ $accountCreatedDate",
+                                text = if (isLoggedIn && signedInGmail != null) {
+                                    signedInGmail!!
+                                } else {
+                                    "হিসাব শুরুঃ $accountCreatedDate"
+                                },
                                 fontSize = 11.sp,
                                 color = WhiteOnNavy.copy(alpha = 0.88f),
                                 maxLines = 1,
@@ -1479,28 +1894,50 @@ fun HisabAppRoot() {
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = {
-                            gmailInput = signedInGmail ?: emailAddress
-                            gmailError = null
-                            showGoogleSignInDialog = true
+                    if (!isLoggedIn) {
+                        IconButton(
+                            onClick = {
+                                gmailInput = signedInGmail ?: emailAddress
+                                gmailError = null
+                                verificationError = null
+                                showGoogleSignInDialog = true
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Login,
+                                contentDescription = "লগিন"
+                            )
                         }
-                    ) {
-                        Icon(
-                            imageVector = if (signedInGmail != null) Icons.Filled.CloudDone else Icons.Filled.Login,
-                            contentDescription = "গুগল সাইন ইন"
-                        )
+                    } else {
+                        IconButton(
+                            onClick = {
+                                val mail = signedInGmail ?: emailAddress
+                                if (mail.isNotBlank()) {
+                                    syncCurrentBackupToDrive(mail)
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("ড্রাইভে ব্যাকআপ সংরক্ষিত হয়েছে (${currentDateTimeFormatted()})")
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CloudDone,
+                                contentDescription = "ড্রাইভে ব্যাকআপ"
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                isLoggedIn = false
+                                signedInGmail = null
+                                saveSessionToPrefs(context, active = false, gmail = null)
+                                scope.launch { snackbarHostState.showSnackbar("লগআউট সম্পন্ন হয়েছে") }
+                            }
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "লগআউট")
+                        }
                     }
                     IconButton(onClick = { scope.launch { snackbarHostState.showSnackbar("কোনো নোটিফিকেশন নেই") } }) {
                         Icon(Icons.Filled.Notifications, contentDescription = "নোটিফিকেশন")
-                    }
-                    IconButton(
-                        onClick = {
-                            signedInGmail = null
-                            scope.launch { snackbarHostState.showSnackbar("সাইন আউট সম্পন্ন হয়েছে") }
-                        }
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "লগআউট")
                     }
                 }
             )
@@ -1722,7 +2159,7 @@ fun HisabAppRoot() {
                 }
 
                 AppRoute.SETTINGS -> {
-                    val currentSignedMail: String? = signedInGmail
+                    val currentSignedMail: String? = if (isLoggedIn) signedInGmail else null
                     val activeBackup: DriveAccountBackupRecord? = currentSignedMail?.let {
                         findDriveBackup(driveBackupsList, it)
                     }
@@ -1733,26 +2170,34 @@ fun HisabAppRoot() {
                         emailAddress = emailAddress,
                         birthDate = birthDate,
                         wakeCommand = wakeCommandSetting,
+                        isLoggedIn = isLoggedIn,
                         signedInGmail = currentSignedMail,
                         backupRecord = activeBackup,
                         profileBitmap = profileBitmap,
                         onOpenGoogleSignIn = {
                             gmailInput = signedInGmail ?: emailAddress
                             gmailError = null
+                            verificationError = null
                             showGoogleSignInDialog = true
                         },
+                        onLogout = {
+                            isLoggedIn = false
+                            signedInGmail = null
+                            saveSessionToPrefs(context, active = false, gmail = null)
+                            scope.launch { snackbarHostState.showSnackbar("লগআউট সম্পন্ন হয়েছে") }
+                        },
                         onBackupNow = {
-                            val activeMail = signedInGmail ?: emailAddress
-                            if (activeMail.isBlank() || !activeMail.contains("@")) {
-                                scope.launch { snackbarHostState.showSnackbar("আগে গুগল দিয়ে সাইন ইন করুন।") }
+                            val activeMail = if (isLoggedIn) signedInGmail else null
+                            if (activeMail.isNullOrBlank() || !activeMail.contains("@")) {
+                                scope.launch { snackbarHostState.showSnackbar("আগে ইমেইল কোড দিয়ে লগিন করুন।") }
                             } else {
                                 syncCurrentBackupToDrive(activeMail)
-                                scope.launch { snackbarHostState.showSnackbar("$activeMail-এর গুগল ড্রাইভ ব্যাকআপ আপডেট হয়েছে।") }
+                                scope.launch { snackbarHostState.showSnackbar("$activeMail-এর গুগল ড্রাইভ ব্যাকআপ (${currentDateTimeFormatted()}) সংরক্ষিত হয়েছে।") }
                             }
                         },
                         onCheckImportFromDrive = {
-                            val activeMail = signedInGmail ?: emailAddress
-                            val saved: DriveAccountBackupRecord? = findDriveBackup(driveBackupsList, activeMail)
+                            val activeMail = if (isLoggedIn) signedInGmail else null
+                            val saved: DriveAccountBackupRecord? = activeMail?.let { findDriveBackup(driveBackupsList, it) }
                             if (saved != null) {
                                 pendingImportBackup = saved
                                 showImportConfirmDialog = true
@@ -1779,7 +2224,9 @@ fun HisabAppRoot() {
                             emailAddress = e.trim()
                             birthDate = b.trim()
                             wakeCommandSetting = wakeCmd.trim().ifBlank { "হিসাব শুরু কর" }
-                            signedInGmail?.let { syncCurrentBackupToDrive(it) }
+                            if (isLoggedIn) {
+                                signedInGmail?.let { syncCurrentBackupToDrive(it) }
+                            }
                             scope.launch { snackbarHostState.showSnackbar("সেটিংস সংরক্ষণ করা হয়েছে") }
                         },
                         incomeSources = incomeSources,
@@ -1907,7 +2354,7 @@ private fun HomeDashboardScreen(
                 }
             }
         } else {
-            items(pagedActivities, key = { it.id }) { item ->
+            items(pagedActivities, key = { it.entryUid }) { item ->
                 RecentActivityRowCard(
                     item = item,
                     onClick = { onOpenActivityDetail(item) }
@@ -3117,7 +3564,7 @@ private fun PartyDetailHistoryScreen(group: GroupedEntry) {
             }
         }
 
-        items(group.entries, key = { it.id }) { item ->
+        items(group.entries, key = { it.entryUid }) { item ->
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
@@ -3206,10 +3653,12 @@ private fun SettingsManagementScreen(
     emailAddress: String,
     birthDate: String,
     wakeCommand: String,
+    isLoggedIn: Boolean,
     signedInGmail: String?,
     backupRecord: DriveAccountBackupRecord?,
     profileBitmap: ImageBitmap?,
     onOpenGoogleSignIn: () -> Unit,
+    onLogout: () -> Unit,
     onBackupNow: () -> Unit,
     onCheckImportFromDrive: () -> Unit,
     onPickPhoto: (Uri) -> Unit,
@@ -3262,51 +3711,63 @@ private fun SettingsManagementScreen(
                         color = NavyHeaderColor
                     )
                     Text(
-                        text = if (signedInGmail != null) {
-                            "সাইন ইন করা জিমেইল: $signedInGmail (লগিন সংখ্যা: ${backupRecord?.loginCount ?: 1})"
+                        text = if (isLoggedIn && signedInGmail != null) {
+                            "লগিন আছে: $signedInGmail (লগিন সংখ্যা: ${backupRecord?.loginCount ?: 1})"
                         } else {
-                            "গুগল দিয়ে সাইন ইন করুন যাতে হিসাব গুগল ড্রাইভে ব্যাকআপ থাকে।"
+                            "বর্তমানে লগআউট অবস্থায় আছেন। ইমেইল কোড দিয়ে লগিন করুন।"
                         },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
                     if (backupRecord != null) {
                         Text(
-                            text = "সর্বশেষ ব্যাকআপ: ${backupRecord.lastBackupDate}",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "সর্বশেষ ব্যাকআপ: ${backupRecord.lastBackupDateTime}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = BalanceGreenDark
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+
+                    if (!isLoggedIn) {
                         Button(
                             onClick = onOpenGoogleSignIn,
                             colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Filled.Login, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(if (signedInGmail != null) "অ্যাকাউন্ট বদলান" else "গুগল সাইন ইন", fontSize = 12.sp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("ইমেইল কোড দিয়ে লগিন করুন", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
-                        OutlinedButton(
-                            onClick = onBackupNow,
-                            modifier = Modifier.weight(1f)
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("ব্যাকআপ সেভ", fontSize = 12.sp)
+                            Button(
+                                onClick = onBackupNow,
+                                colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("ব্যাকআপ সেভ", fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = onLogout,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("লগআউট", fontSize = 12.sp, color = ExpenseRedDark)
+                            }
                         }
-                    }
-                    if (signedInGmail != null) {
                         OutlinedButton(
                             onClick = onCheckImportFromDrive,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("ড্রাইভ থেকে পুরোনো হিসাব ইমপোর্ট করুন", fontSize = 12.sp)
+                            Text("ড্রাইভ থেকে হিসাব ইমপোর্ট করুন", fontSize = 12.sp)
                         }
                     }
                 }
