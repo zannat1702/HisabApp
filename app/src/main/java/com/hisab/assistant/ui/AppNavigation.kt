@@ -227,18 +227,6 @@ private data class VoiceDraft(
     val finalSuccessMessage: String
 )
 
-internal data class VoiceChatMessage(
-    val id: String,
-    val text: String,
-    val fromUser: Boolean,
-    val time: String
-)
-
-internal data class VoiceDraftSummaryRow(
-    val label: String,
-    val value: String
-)
-
 private enum class VoiceStage {
     STANDBY_ICON_ONLY,
     LISTENING_COMMAND,
@@ -306,6 +294,10 @@ private data class DriveAccountBackupRecord(
     val receivableGroups: List<GroupedEntry>,
     val recentActivities: List<RecentActivityItem>
 )
+
+private fun currentDateFormatted(): String {
+    return SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date())
+}
 
 private fun currentDateTimeFormatted(): String {
     return SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault()).format(Date())
