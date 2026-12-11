@@ -71,7 +71,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Notifications
@@ -137,6 +136,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -161,11 +161,11 @@ private val WhiteOnNavy = Color.White
 
 private val DarkCanvasBg = Color(0xFF060707)
 private val SageCardBg = Color(0xFF6B968D)
-private val DarkTealSubCardBg = Color(0xFF2F423E)
 private val DarkCircleIconBg = Color(0xFF212423)
 private val NeonLimeAccent = Color(0xFFD6F716)
 private val BalanceGreenDark = Color(0xFF157A3D)
 private val ExpenseRedDark = Color(0xFFC82828)
+private val UnverifiedYellow = Color(0xFFFFC107)
 
 private const val PREFS_NAME = "hisab_app_persistent_store"
 private const val KEY_SIGNED_IN_GMAIL = "signed_in_gmail"
@@ -173,8 +173,10 @@ private const val KEY_SESSION_ACTIVE = "session_active"
 private const val KEY_BACKUPS_JSON = "drive_backups_json"
 private const val KEY_SETTINGS_JSON = "persistent_settings_json"
 private const val KEY_NOTIFS_JSON = "persistent_notifications_json"
+private const val KEY_USERS_JSON = "registered_users_json"
 
 private enum class AppRoute(val title: String) {
+    AUTH("লগিন / রেজিষ্ট্রেশন"),
     HOME("হোমপেজ"),
     INCOME("আয়"),
     EXPENSE("ব্যয়"),
@@ -207,6 +209,14 @@ private enum class TransactionType {
     LOAN_REPAID_TO_ME
 }
 
+private data class RegisteredUserAccount(
+    val fullName: String,
+    val username: String,
+    val email: String,
+    val password: String,
+    val isEmailVerified: Boolean
+)
+
 private data class VoiceDraft(
     val category: VoiceCategory,
     val transactionType: TransactionType,
@@ -217,14 +227,14 @@ private data class VoiceDraft(
     val finalSuccessMessage: String
 )
 
-private data class VoiceChatMessage(
+internal data class VoiceChatMessage(
     val id: String,
     val text: String,
     val fromUser: Boolean,
     val time: String
 )
 
-private data class VoiceDraftSummaryRow(
+internal data class VoiceDraftSummaryRow(
     val label: String,
     val value: String
 )
@@ -297,10 +307,6 @@ private data class DriveAccountBackupRecord(
     val recentActivities: List<RecentActivityItem>
 )
 
-private fun currentDateFormatted(): String {
-    return SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date())
-}
-
 private fun currentDateTimeFormatted(): String {
     return SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault()).format(Date())
 }
@@ -316,7 +322,7 @@ private fun sendVerificationCodeViaEmailApp(
     onResult: (String) -> Unit
 ) {
     val subject = "HisabApp ভেরিফিকেশন কোড: $code"
-    val body = "আপনার HisabApp অ্যাকাউন্টে লগিন করার ৬ ডিজিটের ভেরিফিকেশন কোড হলো: $code\n\nসময়: ${currentDateTimeFormatted()}"
+    val body = "আপনার HisabApp অ্যাকাউন্ট ভেরিফাই করার ৬ ডিজিটের কোড হলো: $code\n\nসময়: ${currentDateTimeFormatted()}"
 
     val sendToIntent = Intent(Intent.ACTION_SENDTO).apply {
         data = Uri.parse("mailto:${Uri.encode(recipientGmail)}")
@@ -342,7 +348,7 @@ private fun sendVerificationCodeViaEmailApp(
             context.startActivity(Intent.createChooser(fallbackSendIntent, "ইমেইল অ্যাপ নির্বাচন করুন").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             onResult("ইমেইল অ্যাপ চালু হয়েছে। কোড ($code) দেখে নিচে লিখুন।")
         } catch (_: Exception) {
-            onResult("ভেরিফিকেশন কোড তৈরি হয়েছে: $code — নিচে লিখে লগিন যাচাই করুন।")
+            onResult("ভেরিফিকেশন কোড তৈরি হয়েছে: $code — নিচে লিখে যাচাই করুন।")
         }
     }
 }
@@ -357,6 +363,51 @@ private fun buildEntryUid(
 ): String {
     val cleanKey = keyName.trim().lowercase(Locale.getDefault())
     return "$categoryLabel|$cleanKey|$date|${typeLabel.trim()}|$amount|${note.trim()}"
+}
+
+private fun saveUsersToPrefs(context: Context, users: List<RegisteredUserAccount>) {
+    val arr = JSONArray()
+    users.forEach { u ->
+        arr.put(
+            JSONObject().apply {
+                put("fullName", u.fullName)
+                put("username", u.username)
+                put("email", u.email)
+                put("password", u.password)
+                put("isEmailVerified", u.isEmailVerified)
+            }
+        )
+    }
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(KEY_USERS_JSON, arr.toString())
+        .apply()
+}
+
+private fun loadUsersFromPrefs(context: Context): List<RegisteredUserAccount> {
+    val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .getString(KEY_USERS_JSON, null) ?: return emptyList()
+    return try {
+        val arr = JSONArray(raw)
+        val out = mutableListOf<RegisteredUserAccount>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i)
+            if (obj != null) {
+                out.add(
+                    RegisteredUserAccount(
+                        fullName = obj.optString("fullName", "ব্যবহারকারী"),
+                        username = obj.optString("username", ""),
+                        email = obj.optString("email", ""),
+                        password = obj.optString("password", ""),
+                        isEmailVerified = obj.optBoolean("isEmailVerified", false)
+                    )
+                )
+            }
+        }
+        out
+    } catch (_: Exception) {
+        emptyList()
+    }
 }
 
 private fun entryDetailToJson(item: EntryDetailItem): JSONObject {
@@ -584,6 +635,7 @@ private fun saveSettingsToPrefs(
     birthDate: String,
     wakeCmd: String,
     stopCmd: String,
+    isEmailVerified: Boolean,
     incomeSources: List<String>,
     expenseSources: List<String>,
     shopNames: List<String>,
@@ -598,6 +650,7 @@ private fun saveSettingsToPrefs(
         put("birthDate", birthDate)
         put("wakeCmd", wakeCmd)
         put("stopCmd", stopCmd)
+        put("isEmailVerified", isEmailVerified)
         put("incomeSources", stringListToJsonArray(incomeSources))
         put("expenseSources", stringListToJsonArray(expenseSources))
         put("shopNames", stringListToJsonArray(shopNames))
@@ -1164,8 +1217,20 @@ fun HisabAppRoot() {
     val initialBackups = remember { loadBackupsFromPrefs(context) }
     val initialSettings = remember { loadSettingsFromPrefs(context) }
     val initialNotifs = remember { loadNotificationsFromPrefs(context) }
+    val initialUsers = remember { loadUsersFromPrefs(context) }
 
-    var currentRoute by remember { mutableStateOf<AppRoute>(AppRoute.HOME) }
+    val registeredUsers = remember {
+        mutableStateListOf<RegisteredUserAccount>().apply { addAll(initialUsers) }
+    }
+
+    var isLoggedIn by remember { mutableStateOf<Boolean>(initialSession.first) }
+    var signedInGmail by remember {
+        mutableStateOf<String?>(if (initialSession.first) initialSession.second else null)
+    }
+
+    var currentRoute by remember {
+        mutableStateOf<AppRoute>(if (initialSession.first) AppRoute.HOME else AppRoute.AUTH)
+    }
     var previousRouteBeforeDetail by remember { mutableStateOf<AppRoute>(AppRoute.HOME) }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -1178,21 +1243,15 @@ fun HisabAppRoot() {
     var birthDate by remember { mutableStateOf<String>(initialSettings?.optString("birthDate", "") ?: "") }
     var wakeCommandSetting by remember { mutableStateOf<String>(initialSettings?.optString("wakeCmd", "হিসাব শুরু কর") ?: "হিসাব শুরু কর") }
     var stopCommandSetting by remember { mutableStateOf<String>(initialSettings?.optString("stopCmd", "হিসাব বন্ধ কর") ?: "হিসাব বন্ধ কর") }
-    val accountCreatedDate by remember { mutableStateOf<String>(currentDateFormatted()) }
+    var isEmailVerified by remember { mutableStateOf<Boolean>(initialSettings?.optBoolean("isEmailVerified", false) ?: false) }
 
-    var isLoggedIn by remember { mutableStateOf<Boolean>(initialSession.first) }
-    var signedInGmail by remember {
-        mutableStateOf<String?>(if (initialSession.first) initialSession.second else null)
-    }
-
-    var showGoogleSignInDialog by remember { mutableStateOf<Boolean>(false) }
-    var gmailInput by remember { mutableStateOf<String>(initialSession.second ?: "") }
-    var gmailError by remember { mutableStateOf<String?>(null) }
-    var pendingVerificationCode by remember { mutableStateOf<String?>(null) }
-    var pendingVerificationGmail by remember { mutableStateOf<String?>(null) }
-    var codeSentTimestamp by remember { mutableStateOf<String>("") }
-    var enteredVerificationCode by remember { mutableStateOf<String>("") }
-    var verificationError by remember { mutableStateOf<String?>(null) }
+    var showEmailVerifyDialog by remember { mutableStateOf<Boolean>(false) }
+    var verifyTargetEmailInput by remember { mutableStateOf<String>(emailAddress) }
+    var verifyErrorMsg by remember { mutableStateOf<String?>(null) }
+    var generatedVerifyCode by remember { mutableStateOf<String?>(null) }
+    var verifyCodeSentTime by remember { mutableStateOf<String>("") }
+    var userEnteredVerifyCode by remember { mutableStateOf<String>("") }
+    var codeCheckError by remember { mutableStateOf<String?>(null) }
 
     val driveBackupsList = remember {
         mutableStateListOf<DriveAccountBackupRecord>().apply { addAll(initialBackups) }
@@ -1274,6 +1333,7 @@ fun HisabAppRoot() {
             birthDate = birthDate,
             wakeCmd = wakeCommandSetting,
             stopCmd = stopCommandSetting,
+            isEmailVerified = isEmailVerified,
             incomeSources = incomeSources.toList(),
             expenseSources = expenseSources.toList(),
             shopNames = shopNames.toList(),
@@ -1853,63 +1913,94 @@ fun HisabAppRoot() {
         }
     }
 
-    fun requestAndSendEmailVerificationCode(rawGmail: String) {
-        val cleanMail = rawGmail.trim().lowercase(Locale.getDefault())
+    fun startEmailVerificationFlow(targetMailRaw: String) {
+        val cleanMail = targetMailRaw.trim().lowercase(Locale.getDefault())
         if (cleanMail.isBlank() || !cleanMail.contains("@") || !cleanMail.contains(".")) {
-            gmailError = "সঠিক জিমেইল ঠিকানা লিখুন।"
+            verifyErrorMsg = "সঠিক ইমেইল ঠিকানা লিখুন।"
             return
         }
-        gmailError = null
-        verificationError = null
-        enteredVerificationCode = ""
+        verifyErrorMsg = null
+        codeCheckError = null
+        userEnteredVerifyCode = ""
         val code = generateSixDigitVerificationCode()
-        pendingVerificationGmail = cleanMail
-        pendingVerificationCode = code
-        codeSentTimestamp = currentDateTimeFormatted()
-
-        sendVerificationCodeViaEmailApp(
-            context = context,
-            recipientGmail = cleanMail,
-            code = code
-        ) { statusText ->
+        generatedVerifyCode = code
+        verifyCodeSentTime = currentDateTimeFormatted()
+        sendVerificationCodeViaEmailApp(context, cleanMail, code) { statusText ->
             scope.launch { snackbarHostState.showSnackbar(statusText) }
         }
     }
 
-    fun verifyCodeAndCompleteLogin() {
-        val targetMail = pendingVerificationGmail ?: return
-        val expectedCode = pendingVerificationCode ?: return
-        val typed = normalizeBanglaDigits(enteredVerificationCode).trim()
-        if (typed != expectedCode) {
-            verificationError = "ভেরিফিকেশন কোড সঠিক নয়। সঠিক ৬ সংখ্যার কোড দিন।"
+    fun confirmEmailVerificationCode() {
+        val expected = generatedVerifyCode ?: return
+        val entered = normalizeBanglaDigits(userEnteredVerifyCode).trim()
+        if (entered != expected) {
+            codeCheckError = "ভেরিফিকেশন কোড সঠিক নয়। সঠিক ৬ সংখ্যার কোড দিন।"
             return
         }
+        val verifiedMail = verifyTargetEmailInput.trim().lowercase(Locale.getDefault())
+        isEmailVerified = true
+        emailAddress = verifiedMail
+        if (isLoggedIn) {
+            signedInGmail = verifiedMail
+            saveSessionToPrefs(context, active = true, gmail = verifiedMail)
+        }
+        val uIdx = registeredUsers.indexOfFirst {
+            it.email.equals(verifiedMail, ignoreCase = true) || it.username.equals(username, ignoreCase = true)
+        }
+        if (uIdx >= 0) {
+            registeredUsers[uIdx] = registeredUsers[uIdx].copy(email = verifiedMail, isEmailVerified = true)
+            saveUsersToPrefs(context, registeredUsers)
+        }
+        persistAllSettings()
+        if (isLoggedIn) {
+            syncCurrentBackupToDrive(verifiedMail, logNotif = true)
+        }
+        generatedVerifyCode = null
+        userEnteredVerifyCode = ""
+        codeCheckError = null
+        showEmailVerifyDialog = false
+        scope.launch { snackbarHostState.showSnackbar("ইমেইল সফলভাবে ভেরিফাই হয়েছে!") }
+    }
 
-        verificationError = null
-        pendingVerificationCode = null
-        pendingVerificationGmail = null
-        enteredVerificationCode = ""
-
-        emailAddress = targetMail
-        signedInGmail = targetMail
+    fun completeAuthenticationAndGoSettings(
+        accName: String,
+        accUsername: String,
+        accEmail: String,
+        accVerified: Boolean,
+        bannerMsg: String
+    ) {
+        val cleanMail = accEmail.trim().lowercase(Locale.getDefault())
+        fullName = accName.trim().ifBlank { "ব্যবহারকারী" }
+        username = accUsername.trim().ifBlank { "hisab_user" }
+        emailAddress = cleanMail
+        isEmailVerified = accVerified
+        signedInGmail = cleanMail
         isLoggedIn = true
-        showGoogleSignInDialog = false
-        saveSessionToPrefs(context, active = true, gmail = targetMail)
+
+        saveSessionToPrefs(context, active = true, gmail = cleanMail)
         persistAllSettings()
 
-        val existingBackup: DriveAccountBackupRecord? = findDriveBackup(driveBackupsList, targetMail)
+        val existingBackup: DriveAccountBackupRecord? = findDriveBackup(driveBackupsList, cleanMail)
         if (existingBackup == null) {
-            syncCurrentBackupToDrive(gmail = targetMail, forcedLoginCount = 1)
-            scope.launch {
-                snackbarHostState.showSnackbar("ভেরিফিকেশন সফল! $targetMail দিয়ে লগিন হয়েছে।")
-            }
+            syncCurrentBackupToDrive(gmail = cleanMail, forcedLoginCount = 1)
         } else {
-            val nextCount: Int = existingBackup.loginCount + 1
-            val updated: DriveAccountBackupRecord = existingBackup.copy(loginCount = nextCount)
+            val updated = existingBackup.copy(loginCount = existingBackup.loginCount + 1)
             upsertDriveBackup(driveBackupsList, updated, context)
             pendingImportBackup = updated
             showImportConfirmDialog = true
         }
+
+        currentRoute = AppRoute.SETTINGS
+        pushNotification("অ্যাকাউন্ট সক্রিয়", bannerMsg)
+        scope.launch { snackbarHostState.showSnackbar(bannerMsg) }
+    }
+
+    fun performLogoutToAuthScreen() {
+        isLoggedIn = false
+        signedInGmail = null
+        saveSessionToPrefs(context, active = false, gmail = null)
+        currentRoute = AppRoute.AUTH
+        scope.launch { snackbarHostState.showSnackbar("লগআউট সম্পন্ন হয়েছে") }
     }
 
     val speechRecognizer = remember {
@@ -1932,7 +2023,7 @@ fun HisabAppRoot() {
 
     fun startVoiceEngineLoop() {
         val recognizer = speechRecognizer ?: return
-        if (!hasMicPermission || recognizerListening) return
+        if (!hasMicPermission || recognizerListening || currentRoute == AppRoute.AUTH) return
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -1963,7 +2054,7 @@ fun HisabAppRoot() {
                     else -> 450L
                 }
                 mainHandler.postDelayed({
-                    if (hasMicPermission && !recognizerListening && !isAssistantSpeaking) {
+                    if (hasMicPermission && !recognizerListening && !isAssistantSpeaking && currentRoute != AppRoute.AUTH) {
                         startVoiceEngineLoop()
                     }
                 }, delay)
@@ -1971,7 +2062,7 @@ fun HisabAppRoot() {
 
             fun scheduleNextListen(delayMillis: Long = 400L) {
                 mainHandler.postDelayed({
-                    if (hasMicPermission && !recognizerListening && !isAssistantSpeaking) {
+                    if (hasMicPermission && !recognizerListening && !isAssistantSpeaking && currentRoute != AppRoute.AUTH) {
                         startVoiceEngineLoop()
                     }
                 }, delayMillis)
@@ -2143,17 +2234,17 @@ fun HisabAppRoot() {
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasMicPermission = granted
-        if (granted) {
+        if (granted && currentRoute != AppRoute.AUTH) {
             startVoiceEngineLoop()
-        } else {
+        } else if (!granted) {
             scope.launch { snackbarHostState.showSnackbar("ভয়েস কমান্ডের জন্য মাইক্রোফোন অনুমতি দিন।") }
         }
     }
 
-    LaunchedEffect(hasMicPermission) {
-        if (hasMicPermission) {
+    LaunchedEffect(hasMicPermission, currentRoute) {
+        if (hasMicPermission && currentRoute != AppRoute.AUTH) {
             startVoiceEngineLoop()
-        } else {
+        } else if (!hasMicPermission && currentRoute != AppRoute.AUTH) {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -2166,9 +2257,9 @@ fun HisabAppRoot() {
             } catch (_: Exception) {
             }
             recognizerListening = false
-        } else if (hasMicPermission && !recognizerListening) {
+        } else if (hasMicPermission && !recognizerListening && currentRoute != AppRoute.AUTH) {
             mainHandler.postDelayed({
-                if (hasMicPermission && !recognizerListening && !isAssistantSpeaking) {
+                if (hasMicPermission && !recognizerListening && !isAssistantSpeaking && currentRoute != AppRoute.AUTH) {
                     startVoiceEngineLoop()
                 }
             }, 250L)
@@ -2217,7 +2308,7 @@ fun HisabAppRoot() {
             )
         )
         speakBangla(msg)
-        if (!recognizerListening && hasMicPermission) {
+        if (!recognizerListening && hasMicPermission && currentRoute != AppRoute.AUTH) {
             mainHandler.postDelayed({ startVoiceEngineLoop() }, 300L)
         }
     }
@@ -2298,51 +2389,50 @@ fun HisabAppRoot() {
         )
     }
 
-    if (showGoogleSignInDialog) {
-        val codeSentTo = pendingVerificationGmail
+    if (showEmailVerifyDialog) {
         AlertDialog(
-            onDismissRequest = { showGoogleSignInDialog = false },
+            onDismissRequest = { showEmailVerifyDialog = false },
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = NavyHeaderColor)
-                    Text("ইমেইল ভেরিফিকেশন ও লগিন", fontWeight = FontWeight.Bold)
+                    Text("ইমেইল ভেরিফিকেশন কোড", fontWeight = FontWeight.Bold)
                 }
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "আপনার জিমেইলে ভেরিফিকেশন কোড পাঠানো হবে। সঠিক ৬ সংখ্যার কোড দিয়ে লগিন সম্পন্ন করুন।",
+                        text = "আপনার জিমেইলে ৬ সংখ্যার ভেরিফিকেশন কোড পাঠিয়ে যাচাই সম্পন্ন করুন।",
                         fontSize = 12.sp
                     )
                     OutlinedTextField(
-                        value = gmailInput,
+                        value = verifyTargetEmailInput,
                         onValueChange = {
-                            gmailInput = it
-                            gmailError = null
+                            verifyTargetEmailInput = it
+                            verifyErrorMsg = null
                         },
-                        label = { Text("জিমেইল (example@gmail.com)") },
+                        label = { Text("জিমেইল ঠিকানা") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (gmailError != null) {
-                        Text(text = gmailError!!, color = ExpenseRedDark, fontSize = 12.sp)
+                    if (verifyErrorMsg != null) {
+                        Text(text = verifyErrorMsg!!, color = ExpenseRedDark, fontSize = 12.sp)
                     }
-
                     Button(
-                        onClick = { requestAndSendEmailVerificationCode(gmailInput) },
+                        onClick = { startEmailVerificationFlow(verifyTargetEmailInput) },
                         colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (codeSentTo != null) "কোড পুনরায় পাঠান" else "ইমেইলে কোড পাঠান", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(if (generatedVerifyCode != null) "কোড পুনরায় পাঠান" else "ইমেইলে কোড পাঠান", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
 
-                    if (codeSentTo != null && pendingVerificationCode != null) {
+                    val activeCode = generatedVerifyCode
+                    if (activeCode != null) {
                         Card(
                             shape = RoundedCornerShape(10.dp),
                             colors = CardDefaults.cardColors(containerColor = Color(0xFFE8EEF8)),
@@ -2353,13 +2443,13 @@ fun HisabAppRoot() {
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Text(
-                                    text = "$codeSentTo ঠিকানায় কোড পাঠানো হয়েছে ($codeSentTimestamp)",
+                                    text = "কোড পাঠানো হয়েছে ($verifyCodeSentTime)",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = NavyHeaderColor
                                 )
                                 Text(
-                                    text = "যাচাইয়ের কোড: ${pendingVerificationCode!!}",
+                                    text = "ভেরিফিকেশন কোড: $activeCode",
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = BalanceGreenDark
@@ -2368,34 +2458,34 @@ fun HisabAppRoot() {
                         }
 
                         OutlinedTextField(
-                            value = enteredVerificationCode,
+                            value = userEnteredVerifyCode,
                             onValueChange = {
-                                enteredVerificationCode = it
-                                verificationError = null
+                                userEnteredVerifyCode = it
+                                codeCheckError = null
                             },
-                            label = { Text("৬ ডিজিটের ভেরিফিকেশন কোড লিখুন") },
+                            label = { Text("৬ ডিজিটের কোড লিখুন") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        if (verificationError != null) {
-                            Text(text = verificationError!!, color = ExpenseRedDark, fontSize = 12.sp)
+                        if (codeCheckError != null) {
+                            Text(text = codeCheckError!!, color = ExpenseRedDark, fontSize = 12.sp)
                         }
                     }
                 }
             },
             confirmButton = {
-                if (pendingVerificationCode != null) {
+                if (generatedVerifyCode != null) {
                     Button(
-                        onClick = { verifyCodeAndCompleteLogin() },
+                        onClick = { confirmEmailVerificationCode() },
                         colors = ButtonDefaults.buttonColors(containerColor = BalanceGreenDark, contentColor = Color.White)
                     ) {
-                        Text("কোড যাচাই ও লগিন")
+                        Text("কোড যাচাই করুন")
                     }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showGoogleSignInDialog = false }) {
+                TextButton(onClick = { showEmailVerifyDialog = false }) {
                     Text("বাতিল")
                 }
             }
@@ -2447,123 +2537,127 @@ fun HisabAppRoot() {
         )
     }
 
+    val isAuthScreen = currentRoute == AppRoute.AUTH
     val isHisabActive = voiceStage != VoiceStage.STANDBY_ICON_ONLY
 
     Scaffold(
-        containerColor = if (currentRoute == AppRoute.HOME) DarkCanvasBg else MaterialTheme.colorScheme.background,
+        containerColor = when {
+            isAuthScreen -> Color(0xFFF3F6FB)
+            currentRoute == AppRoute.HOME -> DarkCanvasBg
+            else -> MaterialTheme.colorScheme.background
+        },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = NavyHeaderColor,
-                    titleContentColor = WhiteOnNavy,
-                    navigationIconContentColor = WhiteOnNavy,
-                    actionIconContentColor = WhiteOnNavy
-                ),
-                navigationIcon = {
-                    if (currentRoute == AppRoute.PARTY_DETAIL) {
-                        IconButton(onClick = { currentRoute = previousRouteBeforeDetail }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "ফিরে যান")
-                        }
-                    }
-                },
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        HeaderProfileAvatar(
-                            bitmap = profileBitmap,
-                            size = 44.dp,
-                            onClick = { currentRoute = AppRoute.SETTINGS }
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "User ঃ $username",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = WhiteOnNavy,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (isLoggedIn && signedInGmail != null) {
-                                    signedInGmail!!
-                                } else {
-                                    "হিসাব শুরুঃ $accountCreatedDate"
-                                },
-                                fontSize = 11.sp,
-                                color = WhiteOnNavy.copy(alpha = 0.88f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                },
-                actions = {
-                    if (!isLoggedIn) {
-                        IconButton(
-                            onClick = {
-                                gmailInput = signedInGmail ?: emailAddress
-                                gmailError = null
-                                verificationError = null
-                                showGoogleSignInDialog = true
+            if (!isAuthScreen) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = NavyHeaderColor,
+                        titleContentColor = WhiteOnNavy,
+                        navigationIconContentColor = WhiteOnNavy,
+                        actionIconContentColor = WhiteOnNavy
+                    ),
+                    navigationIcon = {
+                        if (currentRoute == AppRoute.PARTY_DETAIL) {
+                            IconButton(onClick = { currentRoute = previousRouteBeforeDetail }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "ফিরে যান")
                             }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Login,
-                                contentDescription = "লগিন"
-                            )
                         }
-                    } else {
-                        IconButton(
-                            onClick = {
-                                val mail = signedInGmail ?: emailAddress
-                                if (mail.isNotBlank()) {
-                                    syncCurrentBackupToDrive(mail, logNotif = true)
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar("ড্রাইভে ব্যাকআপ সংরক্ষিত হয়েছে (${currentDateTimeFormatted()})")
-                                    }
+                    },
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            HeaderProfileAvatar(
+                                bitmap = profileBitmap,
+                                size = 44.dp,
+                                onClick = { currentRoute = AppRoute.SETTINGS }
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Text(
+                                    text = fullName,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = WhiteOnNavy,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = signedInGmail ?: emailAddress.ifBlank { "ইমেইল যুক্ত নয়" },
+                                        fontSize = 11.sp,
+                                        color = WhiteOnNavy.copy(alpha = 0.88f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    EmailVerificationBadge(
+                                        isVerified = isEmailVerified,
+                                        onClick = {
+                                            if (!isEmailVerified) {
+                                                verifyTargetEmailInput = signedInGmail ?: emailAddress
+                                                verifyErrorMsg = null
+                                                codeCheckError = null
+                                                showEmailVerifyDialog = true
+                                            }
+                                        }
+                                    )
                                 }
                             }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CloudDone,
-                                contentDescription = "ড্রাইভ ব্যাকআপ"
-                            )
                         }
-                        IconButton(
-                            onClick = {
-                                unreadNotifCount = 0
-                                showNotificationsDialog = true
-                            }
-                        ) {
-                            BadgedBox(
-                                badge = {
-                                    if (unreadNotifCount > 0) {
-                                        Badge { Text(unreadNotifCount.toString()) }
+                    },
+                    actions = {
+                        if (isLoggedIn) {
+                            IconButton(
+                                onClick = {
+                                    val mail = signedInGmail ?: emailAddress
+                                    if (mail.isNotBlank()) {
+                                        syncCurrentBackupToDrive(mail, logNotif = true)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("ড্রাইভে ব্যাকআপ সংরক্ষিত হয়েছে (${currentDateTimeFormatted()})")
+                                        }
                                     }
                                 }
                             ) {
-                                Icon(Icons.Filled.Notifications, contentDescription = "নোটিফিকেশন")
+                                Icon(
+                                    imageVector = Icons.Filled.CloudDone,
+                                    contentDescription = "ড্রাইভ ব্যাকআপ"
+                                )
                             }
-                        }
-                        IconButton(
-                            onClick = {
-                                isLoggedIn = false
-                                signedInGmail = null
-                                saveSessionToPrefs(context, active = false, gmail = null)
-                                scope.launch { snackbarHostState.showSnackbar("লগআউট সম্পন্ন হয়েছে") }
+                            IconButton(
+                                onClick = {
+                                    unreadNotifCount = 0
+                                    showNotificationsDialog = true
+                                }
+                            ) {
+                                BadgedBox(
+                                    badge = {
+                                        if (unreadNotifCount > 0) {
+                                            Badge { Text(unreadNotifCount.toString()) }
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Filled.Notifications, contentDescription = "নোটিফিকেশন")
+                                }
                             }
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "লগআউট")
+                            IconButton(
+                                onClick = { performLogoutToAuthScreen() }
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "লগআউট")
+                            }
                         }
                     }
-                }
-            )
+                )
+            }
         },
         floatingActionButton = {
-            if (currentRoute != AppRoute.PARTY_DETAIL) {
+            if (!isAuthScreen && currentRoute != AppRoute.PARTY_DETAIL) {
                 RightSideVoiceIconOnlyButton(
                     isActive = isHisabActive,
                     hasAccess = hasMicPermission,
@@ -2578,7 +2672,7 @@ fun HisabAppRoot() {
             }
         },
         bottomBar = {
-            if (currentRoute != AppRoute.PARTY_DETAIL) {
+            if (!isAuthScreen && currentRoute != AppRoute.PARTY_DETAIL) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2699,10 +2793,52 @@ fun HisabAppRoot() {
                 .padding(innerPadding)
         ) {
             when (currentRoute) {
+                AppRoute.AUTH -> {
+                    AuthLoginRegisterScreen(
+                        registeredUsers = registeredUsers,
+                        onRegisterSuccess = { rName, rUser, rEmail, rPass ->
+                            val cleanMail = rEmail.trim().lowercase(Locale.getDefault())
+                            val cleanUser = rUser.trim()
+                            val newAcc = RegisteredUserAccount(
+                                fullName = rName.trim(),
+                                username = cleanUser,
+                                email = cleanMail,
+                                password = rPass,
+                                isEmailVerified = false
+                            )
+                            val existingIdx = registeredUsers.indexOfFirst {
+                                it.email.equals(cleanMail, ignoreCase = true) ||
+                                    it.username.equals(cleanUser, ignoreCase = true)
+                            }
+                            if (existingIdx >= 0) {
+                                registeredUsers[existingIdx] = newAcc
+                            } else {
+                                registeredUsers.add(newAcc)
+                            }
+                            saveUsersToPrefs(context, registeredUsers)
+                            completeAuthenticationAndGoSettings(
+                                accName = newAcc.fullName,
+                                accUsername = newAcc.username,
+                                accEmail = newAcc.email,
+                                accVerified = false,
+                                bannerMsg = "রেজিষ্ট্রেশন সফল হয়েছে! স্বাগতম ${newAcc.fullName}।"
+                            )
+                        },
+                        onLoginSuccess = { matchedAcc ->
+                            completeAuthenticationAndGoSettings(
+                                accName = matchedAcc.fullName,
+                                accUsername = matchedAcc.username,
+                                accEmail = matchedAcc.email,
+                                accVerified = matchedAcc.isEmailVerified,
+                                bannerMsg = "লগিন সফল হয়েছে! স্বাগতম ${matchedAcc.fullName}।"
+                            )
+                        }
+                    )
+                }
+
                 AppRoute.HOME -> {
                     HomeDashboardScreen(
                         fullName = fullName,
-                        startDate = accountCreatedDate,
                         currentBalance = currentBalance,
                         totalIncome = totalIncome,
                         totalExpense = totalExpense,
@@ -2800,32 +2936,28 @@ fun HisabAppRoot() {
                         wakeCommand = wakeCommandSetting,
                         stopCommand = stopCommandSetting,
                         isLoggedIn = isLoggedIn,
+                        isEmailVerified = isEmailVerified,
                         signedInGmail = currentSignedMail,
                         backupRecord = activeBackup,
                         profileBitmap = profileBitmap,
-                        onOpenGoogleSignIn = {
-                            gmailInput = signedInGmail ?: emailAddress
-                            gmailError = null
-                            verificationError = null
-                            showGoogleSignInDialog = true
+                        onOpenVerifyEmail = {
+                            verifyTargetEmailInput = signedInGmail ?: emailAddress
+                            verifyErrorMsg = null
+                            codeCheckError = null
+                            showEmailVerifyDialog = true
                         },
-                        onLogout = {
-                            isLoggedIn = false
-                            signedInGmail = null
-                            saveSessionToPrefs(context, active = false, gmail = null)
-                            scope.launch { snackbarHostState.showSnackbar("লগআউট সম্পন্ন হয়েছে") }
-                        },
+                        onLogout = { performLogoutToAuthScreen() },
                         onBackupNow = {
-                            val activeMail = if (isLoggedIn) signedInGmail else null
+                            val activeMail = if (isLoggedIn) signedInGmail else emailAddress
                             if (activeMail.isNullOrBlank() || !activeMail.contains("@")) {
-                                scope.launch { snackbarHostState.showSnackbar("আগে ইমেইল কোড দিয়ে লগিন করুন।") }
+                                scope.launch { snackbarHostState.showSnackbar("আগে ইমেইল ঠিকানা যুক্ত ও যাচাই করুন।") }
                             } else {
                                 syncCurrentBackupToDrive(activeMail, logNotif = true)
                                 scope.launch { snackbarHostState.showSnackbar("$activeMail-এর গুগল ড্রাইভ ব্যাকআপ (${currentDateTimeFormatted()}) সংরক্ষিত হয়েছে।") }
                             }
                         },
                         onCheckImportFromDrive = {
-                            val activeMail = if (isLoggedIn) signedInGmail else null
+                            val activeMail = if (isLoggedIn) signedInGmail else emailAddress
                             val saved: DriveAccountBackupRecord? = activeMail?.let { findDriveBackup(driveBackupsList, it) }
                             if (saved != null) {
                                 pendingImportBackup = saved
@@ -2847,13 +2979,21 @@ fun HisabAppRoot() {
                             scope.launch { snackbarHostState.showSnackbar("ছবি সরানো হয়েছে") }
                         },
                         onSaveProfile = { n, u, p, e, b, wakeCmd, stopCmd ->
+                            val newCleanMail = e.trim().lowercase(Locale.getDefault())
+                            if (!newCleanMail.equals(emailAddress.trim(), ignoreCase = true)) {
+                                isEmailVerified = false
+                            }
                             fullName = n.trim().ifBlank { "ব্যবহারকারী" }
                             username = u.trim().ifBlank { "hisab_user" }
                             phoneNumber = p.trim()
-                            emailAddress = e.trim()
+                            emailAddress = newCleanMail
                             birthDate = b.trim()
                             wakeCommandSetting = wakeCmd.trim().ifBlank { "হিসাব শুরু কর" }
                             stopCommandSetting = stopCmd.trim().ifBlank { "হিসাব বন্ধ কর" }
+                            if (isLoggedIn && newCleanMail.isNotBlank()) {
+                                signedInGmail = newCleanMail
+                                saveSessionToPrefs(context, active = true, gmail = newCleanMail)
+                            }
                             persistAllSettings()
                             if (isLoggedIn) {
                                 signedInGmail?.let { syncCurrentBackupToDrive(it) }
@@ -2905,9 +3045,344 @@ fun HisabAppRoot() {
 }
 
 @Composable
+private fun EmailVerificationBadge(
+    isVerified: Boolean,
+    onClick: () -> Unit
+) {
+    if (isVerified) {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = BalanceGreenDark,
+            contentColor = Color.White,
+            modifier = Modifier.clickable(onClick = onClick)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(11.dp))
+                Text("✓", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
+    } else {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = UnverifiedYellow,
+            contentColor = Color(0xFF1A1A1A),
+            modifier = Modifier.clickable(onClick = onClick)
+        ) {
+            Text(
+                text = "unverified",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthLoginRegisterScreen(
+    registeredUsers: List<RegisteredUserAccount>,
+    onRegisterSuccess: (name: String, username: String, email: String, password: String) -> Unit,
+    onLoginSuccess: (RegisteredUserAccount) -> Unit
+) {
+    var selectedTab by remember { mutableIntStateOf(0) }
+
+    var loginIdInput by remember { mutableStateOf<String>("") }
+    var loginPasswordInput by remember { mutableStateOf<String>("") }
+    var loginError by remember { mutableStateOf<String?>(null) }
+    var loginSuccessBanner by remember { mutableStateOf<String?>(null) }
+
+    var regName by remember { mutableStateOf<String>("") }
+    var regUsername by remember { mutableStateOf<String>("") }
+    var regEmail by remember { mutableStateOf<String>("") }
+    var regPassword by remember { mutableStateOf<String>("") }
+    var regConfirmPassword by remember { mutableStateOf<String>("") }
+    var regError by remember { mutableStateOf<String?>(null) }
+    var regSuccessBanner by remember { mutableStateOf<String?>(null) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFFF3F6FB)),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = NavyHeaderColor),
+                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "আপনার দৈনিক হিসাব নিকাশ সংরক্ষণ করুন। দ্রুত ও সহজে হিসাব সংরক্ষণের জন্য ভয়েস এসিস্ট্যান্ট কে ব্যবহার করতে পারেন।",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        lineHeight = 20.sp
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.2f))
+                    Text(
+                        text = "আপনার জিমেইল দিয়ে সাইন-ইন বা রেজিষ্ট্রেশন করলে হিসাবের ব্যাকআপ সংরক্ষণ এবং প্রয়োজনে পুরোনো হিসাব সহজেই রিস্টোর করতে পারবেন।",
+                        fontSize = 12.sp,
+                        color = NeonLimeAccent,
+                        lineHeight = 18.sp
+                    )
+                }
+            }
+        }
+
+        val activeBanner = if (selectedTab == 0) loginSuccessBanner else regSuccessBanner
+        if (activeBanner != null) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = BalanceGreenDark)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White)
+                        Text(
+                            text = activeBanner,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                border = BorderStroke(1.dp, Color(0xFFD6DEEB))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    TabRow(
+                        selectedTabIndex = selectedTab,
+                        containerColor = Color(0xFFE8EEF8),
+                        contentColor = NavyHeaderColor
+                    ) {
+                        Tab(
+                            selected = selectedTab == 0,
+                            onClick = {
+                                selectedTab = 0
+                                loginError = null
+                            },
+                            text = { Text("লগিন", fontWeight = FontWeight.Bold) }
+                        )
+                        Tab(
+                            selected = selectedTab == 1,
+                            onClick = {
+                                selectedTab = 1
+                                regError = null
+                            },
+                            text = { Text("রেজিষ্ট্রেশন", fontWeight = FontWeight.Bold) }
+                        )
+                    }
+
+                    if (selectedTab == 0) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = loginIdInput,
+                                onValueChange = {
+                                    loginIdInput = it
+                                    loginError = null
+                                },
+                                label = { Text("ইউজারনেম অথবা ইমেইল") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = loginPasswordInput,
+                                onValueChange = {
+                                    loginPasswordInput = it
+                                    loginError = null
+                                },
+                                label = { Text("পাসওয়ার্ড") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (loginError != null) {
+                                Text(text = loginError!!, color = ExpenseRedDark, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                            Button(
+                                onClick = {
+                                    val idTrim = loginIdInput.trim()
+                                    val passTrim = loginPasswordInput
+                                    if (idTrim.isBlank()) {
+                                        loginError = "ইউজারনেম অথবা ইমেইল লিখুন।"
+                                        return@Button
+                                    }
+                                    if (passTrim.isBlank()) {
+                                        loginError = "পাসওয়ার্ড লিখুন।"
+                                        return@Button
+                                    }
+                                    val matched = registeredUsers.firstOrNull { acc ->
+                                        (acc.username.equals(idTrim, ignoreCase = true) ||
+                                            acc.email.equals(idTrim, ignoreCase = true)) &&
+                                            acc.password == passTrim
+                                    }
+                                    if (matched != null) {
+                                        loginSuccessBanner = "লগিন সফল হয়েছে!"
+                                        onLoginSuccess(matched)
+                                    } else if (idTrim.contains("@") && idTrim.contains(".")) {
+                                        val cleanMail = idTrim.lowercase(Locale.getDefault())
+                                        val fallbackAcc = RegisteredUserAccount(
+                                            fullName = cleanMail.substringBefore("@"),
+                                            username = cleanMail.substringBefore("@"),
+                                            email = cleanMail,
+                                            password = passTrim,
+                                            isEmailVerified = false
+                                        )
+                                        loginSuccessBanner = "লগিন সফল হয়েছে!"
+                                        onLoginSuccess(fallbackAcc)
+                                    } else {
+                                        loginError = "ইউজারনেম/ইমেইল অথবা পাসওয়ার্ড সঠিক নয়।"
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp)
+                            ) {
+                                Text("লগিন করুন", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = regName,
+                                onValueChange = {
+                                    regName = it
+                                    regError = null
+                                },
+                                label = { Text("Name") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = regUsername,
+                                onValueChange = {
+                                    regUsername = it
+                                    regError = null
+                                },
+                                label = { Text("Username") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = regEmail,
+                                onValueChange = {
+                                    regEmail = it
+                                    regError = null
+                                },
+                                label = { Text("Email") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = regPassword,
+                                onValueChange = {
+                                    regPassword = it
+                                    regError = null
+                                },
+                                label = { Text("Password") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = regConfirmPassword,
+                                onValueChange = {
+                                    regConfirmPassword = it
+                                    regError = null
+                                },
+                                label = { Text("Confirm Password") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            if (regError != null) {
+                                Text(text = regError!!, color = ExpenseRedDark, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+
+                            Button(
+                                onClick = {
+                                    val n = regName.trim()
+                                    val u = regUsername.trim()
+                                    val e = regEmail.trim()
+                                    val p = regPassword
+                                    val cp = regConfirmPassword
+                                    if (n.isBlank() || u.isBlank() || e.isBlank() || p.isBlank() || cp.isBlank()) {
+                                        regError = "সবগুলো ঘর পূরণ করুন।"
+                                        return@Button
+                                    }
+                                    if (!e.contains("@") || !e.contains(".")) {
+                                        regError = "সঠিক ইমেইল ঠিকানা লিখুন।"
+                                        return@Button
+                                    }
+                                    if (p.length < 4) {
+                                        regError = "পাসওয়ার্ড অন্তত ৪ অক্ষরের হতে হবে।"
+                                        return@Button
+                                    }
+                                    if (p != cp) {
+                                        regError = "Password এবং Confirm Password মিলছে না।"
+                                        return@Button
+                                    }
+                                    regSuccessBanner = "রেজিষ্ট্রেশন সফল হয়েছে!"
+                                    onRegisterSuccess(n, u, e, p)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = BalanceGreenDark, contentColor = Color.White),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp)
+                            ) {
+                                Text("রেজিষ্ট্রেশন সম্পন্ন করুন", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun HomeDashboardScreen(
     fullName: String,
-    startDate: String,
     currentBalance: Double,
     totalIncome: Double,
     totalExpense: Double,
@@ -2928,50 +3403,65 @@ private fun HomeDashboardScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(DarkCanvasBg),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "স্বাগতম, $fullName",
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "আপনার দৈনিক হিসাব $startDate থেকে সংরক্ষিত হচ্ছে।",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White.copy(alpha = 0.82f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(Color(0xFF16203A), Color(0xFF25345C), Color(0xFF1E3A2F))
+                        )
+                    )
+                    .padding(horizontal = 16.dp, vertical = 30.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "স্বাগতম $fullName",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(NeonLimeAccent.copy(alpha = 0.18f))
+                            .border(1.dp, NeonLimeAccent, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MoneyBagIconMark(tint = NeonLimeAccent, modifier = Modifier.size(22.dp))
+                    }
+                }
             }
         }
 
         item {
-            WelcomeHomeVisualCard(
-                onQuickVoiceHintClick = { onNavigate(AppRoute.TRANSACTION) }
-            )
-        }
-
-        item {
-            CompactImageCardDesign(
-                currentBalance = currentBalance,
-                totalIncome = totalIncome,
-                totalExpense = totalExpense,
-                totalShopDue = totalShopDue,
-                totalLoanDue = totalLoanDue,
-                totalReceivable = totalReceivable,
-                onIncomeClick = { onNavigate(AppRoute.INCOME) },
-                onExpenseClick = { onNavigate(AppRoute.EXPENSE) },
-                onShopDueClick = { onNavigate(AppRoute.TRANSACTION) },
-                onLoanClick = { onNavigate(AppRoute.TRANSACTION) },
-                onReceivableClick = { onNavigate(AppRoute.TRANSACTION) }
-            )
+            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                CompactImageCardDesign(
+                    currentBalance = currentBalance,
+                    totalIncome = totalIncome,
+                    totalExpense = totalExpense,
+                    totalShopDue = totalShopDue,
+                    totalLoanDue = totalLoanDue,
+                    totalReceivable = totalReceivable,
+                    onIncomeClick = { onNavigate(AppRoute.INCOME) },
+                    onExpenseClick = { onNavigate(AppRoute.EXPENSE) },
+                    onShopDueClick = { onNavigate(AppRoute.TRANSACTION) },
+                    onLoanClick = { onNavigate(AppRoute.TRANSACTION) },
+                    onReceivableClick = { onNavigate(AppRoute.TRANSACTION) }
+                )
+            }
         }
 
         item {
@@ -2980,14 +3470,16 @@ private fun HomeDashboardScreen(
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 color = NeonLimeAccent,
-                modifier = Modifier.padding(top = 2.dp)
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
             )
         }
 
         if (pagedActivities.isEmpty()) {
             item {
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp),
                     shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1B1E)),
                     border = BorderStroke(1.dp, Color(0xFF2D2F34))
@@ -3002,78 +3494,24 @@ private fun HomeDashboardScreen(
             }
         } else {
             items(pagedActivities, key = { it.entryUid }) { item ->
-                RecentActivityRowCard(
-                    item = item,
-                    onClick = { onOpenActivityDetail(item) }
-                )
+                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    RecentActivityRowCard(
+                        item = item,
+                        onClick = { onOpenActivityDetail(item) }
+                    )
+                }
             }
         }
 
         if (recentActivities.size > pageSize) {
             item {
-                PaginationBar(
-                    currentPage = currentPage,
-                    totalPages = totalPages,
-                    onPrev = { if (currentPage > 0) currentPage-- },
-                    onNext = { if (currentPage < totalPages - 1) currentPage++ }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun WelcomeHomeVisualCard(
-    onQuickVoiceHintClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onQuickVoiceHintClick),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF19223B)),
-        border = BorderStroke(1.dp, NeonLimeAccent.copy(alpha = 0.35f))
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(Color(0xFF16203A), Color(0xFF25345C), Color(0xFF1E3A2F))
+                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    PaginationBar(
+                        currentPage = currentPage,
+                        totalPages = totalPages,
+                        onPrev = { if (currentPage > 0) currentPage-- },
+                        onNext = { if (currentPage < totalPages - 1) currentPage++ }
                     )
-                )
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "স্মার্ট হিসাব ও ভয়েস অ্যাসিস্ট্যান্ট",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = NeonLimeAccent
-                    )
-                    Text(
-                        text = "কথা বলে আয়, ব্যয়, বাকি ও ঋণের হিসাব রাখুন সহজেই",
-                        fontSize = 11.sp,
-                        color = Color.White.copy(alpha = 0.90f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(NeonLimeAccent.copy(alpha = 0.18f))
-                        .border(1.dp, NeonLimeAccent, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    MoneyBagIconMark(tint = NeonLimeAccent, modifier = Modifier.size(22.dp))
                 }
             }
         }
@@ -3096,19 +3534,19 @@ private fun CompactImageCardDesign(
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(containerColor = SageCardBg),
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -3118,14 +3556,14 @@ private fun CompactImageCardDesign(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "বর্তমান ব্যালেন্স",
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = Color.White.copy(alpha = 0.92f)
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = formatBalanceCommaTk(currentBalance),
-                            fontSize = 30.sp,
+                            fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
                             color = NeonLimeAccent,
                             maxLines = 1,
@@ -3135,14 +3573,14 @@ private fun CompactImageCardDesign(
 
                     Box(
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
                             .background(NeonLimeAccent),
                         contentAlignment = Alignment.Center
                     ) {
                         MoneyBagIconMark(
                             tint = Color(0xFF141615),
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
@@ -3157,17 +3595,17 @@ private fun CompactImageCardDesign(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onIncomeClick)
-                        .padding(vertical = 2.dp),
+                        .padding(vertical = 1.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(26.dp)
                                 .clip(CircleShape)
                                 .background(DarkCircleIconBg),
                             contentAlignment = Alignment.Center
@@ -3176,12 +3614,12 @@ private fun CompactImageCardDesign(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                         Text(
                             text = "মোট আয়",
-                            fontSize = 15.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White
                         )
@@ -3189,7 +3627,7 @@ private fun CompactImageCardDesign(
 
                     Text(
                         text = formatTakaWord(totalIncome),
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -3207,17 +3645,17 @@ private fun CompactImageCardDesign(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onExpenseClick)
-                        .padding(vertical = 2.dp),
+                        .padding(vertical = 1.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(26.dp)
                                 .clip(CircleShape)
                                 .background(DarkCircleIconBg),
                             contentAlignment = Alignment.Center
@@ -3226,12 +3664,12 @@ private fun CompactImageCardDesign(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                         Text(
                             text = "মোট ব্যয়",
-                            fontSize = 15.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White
                         )
@@ -3239,7 +3677,7 @@ private fun CompactImageCardDesign(
 
                     Text(
                         text = formatTakaWord(totalExpense),
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -3252,13 +3690,13 @@ private fun CompactImageCardDesign(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = DarkTealSubCardBg),
+            colors = CardDefaults.cardColors(containerColor = SageCardBg),
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 14.dp),
+                    .padding(horizontal = 10.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
@@ -3268,11 +3706,11 @@ private fun CompactImageCardDesign(
                         .clickable(onClick = onShopDueClick)
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = "দোকানের বাকি",
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         maxLines = 1,
@@ -3281,7 +3719,7 @@ private fun CompactImageCardDesign(
                     )
                     Text(
                         text = formatTakaWord(totalShopDue),
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -3290,9 +3728,9 @@ private fun CompactImageCardDesign(
                 }
 
                 VerticalDivider(
-                    modifier = Modifier.height(38.dp),
+                    modifier = Modifier.height(34.dp),
                     thickness = 1.dp,
-                    color = Color.White.copy(alpha = 0.20f)
+                    color = Color.White.copy(alpha = 0.25f)
                 )
 
                 Column(
@@ -3302,11 +3740,11 @@ private fun CompactImageCardDesign(
                         .clickable(onClick = onLoanClick)
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
-                        text = "ঋণ (পাবে)",
-                        fontSize = 13.sp,
+                        text = "ঋণ",
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         maxLines = 1,
@@ -3315,7 +3753,7 @@ private fun CompactImageCardDesign(
                     )
                     Text(
                         text = formatTakaWord(totalLoanDue),
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -3324,9 +3762,9 @@ private fun CompactImageCardDesign(
                 }
 
                 VerticalDivider(
-                    modifier = Modifier.height(38.dp),
+                    modifier = Modifier.height(34.dp),
                     thickness = 1.dp,
-                    color = Color.White.copy(alpha = 0.20f)
+                    color = Color.White.copy(alpha = 0.25f)
                 )
 
                 Column(
@@ -3336,11 +3774,11 @@ private fun CompactImageCardDesign(
                         .clickable(onClick = onReceivableClick)
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = "আমি পাবো",
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         maxLines = 1,
@@ -3349,7 +3787,7 @@ private fun CompactImageCardDesign(
                     )
                     Text(
                         text = formatTakaWord(totalReceivable),
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -4142,10 +4580,11 @@ private fun SettingsManagementScreen(
     wakeCommand: String,
     stopCommand: String,
     isLoggedIn: Boolean,
+    isEmailVerified: Boolean,
     signedInGmail: String?,
     backupRecord: DriveAccountBackupRecord?,
     profileBitmap: ImageBitmap?,
-    onOpenGoogleSignIn: () -> Unit,
+    onOpenVerifyEmail: () -> Unit,
     onLogout: () -> Unit,
     onBackupNow: () -> Unit,
     onCheckImportFromDrive: () -> Unit,
@@ -4190,12 +4629,12 @@ private fun SettingsManagementScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("গুগল সাইন-ইন ও ড্রাইভ ব্যাকআপ", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = NavyHeaderColor)
+                    Text("গুগল ড্রাইভ ব্যাকআপ ও অ্যাকাউন্ট", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = NavyHeaderColor)
                     Text(
                         text = if (isLoggedIn && signedInGmail != null) {
                             "লগিন আছে: $signedInGmail (লগিন সংখ্যা: ${backupRecord?.loginCount ?: 1})"
                         } else {
-                            "বর্তমানে লগআউট অবস্থায় আছেন। ইমেইল কোড দিয়ে লগিন করুন।"
+                            "লগআউট অবস্থায় আছেন।"
                         },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
@@ -4204,38 +4643,28 @@ private fun SettingsManagementScreen(
                         Text("সর্বশেষ ব্যাকআপ: ${backupRecord.lastBackupDateTime}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BalanceGreenDark)
                     }
 
-                    if (!isLoggedIn) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = onOpenGoogleSignIn,
+                            onClick = onBackupNow,
                             colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Filled.Login, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("ইমেইল কোড দিয়ে লগিন করুন", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("ব্যাকআপ সেভ", fontSize = 12.sp)
                         }
-                    } else {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = onBackupNow,
-                                colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("ব্যাকআপ সেভ", fontSize = 12.sp)
-                            }
+                        if (isLoggedIn) {
                             OutlinedButton(onClick = onLogout, modifier = Modifier.weight(1f)) {
                                 Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("লগআউট", fontSize = 12.sp, color = ExpenseRedDark)
                             }
                         }
-                        OutlinedButton(onClick = onCheckImportFromDrive, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("ড্রাইভ থেকে হিসাব ইমপোর্ট করুন", fontSize = 12.sp)
-                        }
+                    }
+                    OutlinedButton(onClick = onCheckImportFromDrive, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("ড্রাইভ থেকে হিসাব ইমপোর্ট করুন", fontSize = 12.sp)
                     }
                 }
             }
@@ -4270,7 +4699,26 @@ private fun SettingsManagementScreen(
                     OutlinedTextField(value = nameInput, onValueChange = { nameInput = it }, label = { Text("নাম") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = usernameInput, onValueChange = { usernameInput = it }, label = { Text("ইউজার নাম") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = phoneInput, onValueChange = { phoneInput = it }, label = { Text("ফোন নাম্বার") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = emailInput, onValueChange = { emailInput = it }, label = { Text("ইমেইল") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = emailInput,
+                            onValueChange = { emailInput = it },
+                            label = { Text("ইমেইল") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        EmailVerificationBadge(
+                            isVerified = isEmailVerified,
+                            onClick = onOpenVerifyEmail
+                        )
+                    }
+
                     OutlinedTextField(value = dobInput, onValueChange = { dobInput = it }, label = { Text("জন্মতারিখ (যেমন: 01/01/1995)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = wakeCmdInput, onValueChange = { wakeCmdInput = it }, label = { Text("চালু করার ভয়েস কমান্ড (ডিফল্ট: হিসাব শুরু কর)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = stopCmdInput, onValueChange = { stopCmdInput = it }, label = { Text("বন্ধ করার ভয়েস কমান্ড (ডিফল্ট: হিসাব বন্ধ কর)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -4339,6 +4787,12 @@ private fun SettingsManagementScreen(
     }
 }
 
+private sealed interface PendingListAction {
+    data class Add(val name: String) : PendingListAction
+    data class Edit(val oldName: String, val newName: String) : PendingListAction
+    data class Delete(val targetName: String) : PendingListAction
+}
+
 @Composable
 private fun CommaListWithCheckedDropdownBox(
     sectionTitle: String,
@@ -4359,6 +4813,52 @@ private fun CommaListWithCheckedDropdownBox(
 
     var editingTarget by remember { mutableStateOf<String?>(null) }
     var editNameText by remember { mutableStateOf<String>("") }
+    var pendingConfirmAction by remember { mutableStateOf<PendingListAction?>(null) }
+
+    val activeConfirm = pendingConfirmAction
+    if (activeConfirm != null) {
+        val confirmPrompt = when (activeConfirm) {
+            is PendingListAction.Add -> "'${activeConfirm.name}' তালিকায় যোগ করবেন?"
+            is PendingListAction.Edit -> "'${activeConfirm.oldName}' পরিবর্তন করে '${activeConfirm.newName}' করবেন?"
+            is PendingListAction.Delete -> "'${activeConfirm.targetName}' তালিকা থেকে ডিলেট করবেন?"
+        }
+        AlertDialog(
+            onDismissRequest = { pendingConfirmAction = null },
+            title = { Text("নিশ্চিতকরণ", fontWeight = FontWeight.Bold) },
+            text = { Text(confirmPrompt, fontSize = 13.sp) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        when (activeConfirm) {
+                            is PendingListAction.Add -> {
+                                onAddItem(activeConfirm.name)
+                                selectedFromDropdown = activeConfirm.name
+                                customInput = ""
+                                duplicateWarning = null
+                            }
+                            is PendingListAction.Edit -> {
+                                onEditItem(activeConfirm.oldName, activeConfirm.newName)
+                                selectedFromDropdown = activeConfirm.newName
+                                editingTarget = null
+                            }
+                            is PendingListAction.Delete -> {
+                                onDeleteItem(activeConfirm.targetName)
+                            }
+                        }
+                        pendingConfirmAction = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BalanceGreenDark, contentColor = Color.White)
+                ) {
+                    Text("হ্যাঁ, নিশ্চিত", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { pendingConfirmAction = null }) {
+                    Text("না, বাতিল", fontSize = 12.sp, color = ExpenseRedDark)
+                }
+            }
+        )
+    }
 
     val activeEditTarget = editingTarget
     if (activeEditTarget != null) {
@@ -4379,12 +4879,10 @@ private fun CommaListWithCheckedDropdownBox(
                     onClick = {
                         val clean = editNameText.trim()
                         if (clean.isNotEmpty()) {
-                            onEditItem(activeEditTarget, clean)
-                            selectedFromDropdown = clean
-                            editingTarget = null
+                            pendingConfirmAction = PendingListAction.Edit(activeEditTarget, clean)
                         }
                     }
-                ) { Text("সেভ") }
+                ) { Text("পরবর্তী") }
             },
             dismissButton = {
                 TextButton(onClick = { editingTarget = null }) { Text("বাতিল") }
@@ -4423,7 +4921,7 @@ private fun CommaListWithCheckedDropdownBox(
                                 Icon(Icons.Filled.Edit, contentDescription = "এডিট", tint = NavyHeaderColor, modifier = Modifier.size(15.dp))
                             }
                             IconButton(
-                                onClick = { onDeleteItem(entry) },
+                                onClick = { pendingConfirmAction = PendingListAction.Delete(entry) },
                                 modifier = Modifier.size(28.dp)
                             ) {
                                 Icon(Icons.Filled.Delete, contentDescription = "ডিলেট", tint = ExpenseRedDark, modifier = Modifier.size(15.dp))
@@ -4479,10 +4977,7 @@ private fun CommaListWithCheckedDropdownBox(
                         onClick = {
                             val clean = customInput.trim()
                             if (clean.isNotEmpty() && items.none { it.equals(clean, ignoreCase = true) }) {
-                                onAddItem(clean)
-                                selectedFromDropdown = clean
-                                customInput = ""
-                                duplicateWarning = null
+                                pendingConfirmAction = PendingListAction.Add(clean)
                             } else if (clean.isNotEmpty() && items.any { it.equals(clean, ignoreCase = true) }) {
                                 duplicateWarning = "'$clean' ইতিপূর্বে যুক্ত আছে।"
                             }
