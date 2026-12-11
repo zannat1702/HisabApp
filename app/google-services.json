@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "929015120477",
+    "project_id": "hisabapp-ff4c4",
+    "storage_bucket": "hisabapp-ff4c4.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:929015120477:android:f782dc7f7768b8f8fd83b4",
+        "android_client_info": {
+          "package_name": "com.hisab.assistant"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDzNzGhW7VIYPAEFOL9cq8wSndGbF8YmV0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
