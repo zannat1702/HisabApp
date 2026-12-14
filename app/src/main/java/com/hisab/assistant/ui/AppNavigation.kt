@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -798,13 +799,6 @@ private fun containsKeyword(normalized: String, vararg keywords: String): Boolea
     return false
 }
 
-private fun matchesWakeCommand(spokenNorm: String, configuredWakeCommand: String): Boolean {
-    val wakeNorm = normalizeCommandText(configuredWakeCommand.ifBlank { "হিসাব শুরু কর" })
-    if (wakeNorm.isEmpty()) return false
-    if (spokenNorm.contains(wakeNorm)) return true
-    return containsKeyword(spokenNorm, "হিসাব শুরু করো", "হিসাব চালু কর", "হিসাব চালু করো")
-}
-
 private fun matchesStopCommand(spokenNorm: String, configuredStopCommand: String): Boolean {
     val stopNorm = normalizeCommandText(configuredStopCommand.ifBlank { "হিসাব বন্ধ কর" })
     if (stopNorm.isNotEmpty() && spokenNorm.contains(stopNorm)) return true
@@ -1189,6 +1183,171 @@ private fun buildDraftSummaryRows(draft: VoiceDraft?): List<VoiceDraftSummaryRow
     return rows
 }
 
+@Composable
+private fun ActiveVoicePanel(
+    messages: List<VoiceChatMessage>,
+    isAssistantSpeaking: Boolean,
+    draftSummaryRows: List<VoiceDraftSummaryRow>,
+    draftReady: Boolean,
+    draftIsNewParty: Boolean,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+    onStop: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF141824)),
+        border = BorderStroke(1.dp, NeonLimeAccent.copy(alpha = 0.45f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Mic,
+                        contentDescription = null,
+                        tint = NeonLimeAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (isAssistantSpeaking) "ভয়েস এসিস্ট্যান্ট বলছে..." else "ভয়েস এসিস্ট্যান্ট শুনছে...",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = NeonLimeAccent
+                    )
+                }
+                IconButton(
+                    onClick = onStop,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Stop,
+                        contentDescription = "বন্ধ করুন",
+                        tint = Color(0xFFFF8A8A),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            if (messages.isNotEmpty()) {
+                val visibleMsgs = messages.takeLast(4)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    visibleMsgs.forEach { msg ->
+                        val isUser = msg.fromUser
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isUser) LightBlueIndicator else Color(0xFF23293A),
+                                contentColor = Color.White,
+                                modifier = Modifier.widthIn(max = 280.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(text = msg.text, fontSize = 12.sp, lineHeight = 16.sp)
+                                    Text(
+                                        text = msg.time,
+                                        fontSize = 9.sp,
+                                        color = Color.White.copy(alpha = 0.65f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (draftSummaryRows.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFF1D2436),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (draftIsNewParty) {
+                            Text(
+                                text = "নতুন নাম তালিকায় যুক্ত হবে",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = NeonLimeAccent
+                            )
+                        }
+                        draftSummaryRows.forEach { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = row.label,
+                                    fontSize = 11.sp,
+                                    color = Color.White.copy(alpha = 0.75f)
+                                )
+                                Text(
+                                    text = row.value,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (draftReady) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onConfirm,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BalanceGreenDark,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.weight(1f).height(38.dp)
+                    ) {
+                        Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("সেভ করুন", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = onCancel,
+                        border = BorderStroke(1.dp, Color(0xFFFF8A8A)),
+                        modifier = Modifier.weight(1f).height(38.dp)
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = null, tint = Color(0xFFFF8A8A), modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("বাতিল", fontSize = 12.sp, color = Color(0xFFFF8A8A), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun saveProfilePhoto(context: Context, uri: Uri): String? {
     return try {
         val input = context.contentResolver.openInputStream(uri) ?: return null
@@ -1374,6 +1533,8 @@ fun HisabAppRoot() {
     var voiceStatusMessage by remember { mutableStateOf<String>("") }
     val voiceChatMessages = remember { mutableStateListOf<VoiceChatMessage>() }
     var isAssistantSpeaking by remember { mutableStateOf<Boolean>(false) }
+    // শুধুমাত্র মাইক্রোফোন আইকনে চাপ দিলে true হবে; হিসাব সেভ/বন্ধ হলে false হয়ে মাইক্রোফোন সম্পূর্ণ বন্ধ হবে
+    var isMicSessionRequested by remember { mutableStateOf<Boolean>(false) }
 
     var ttsReady by remember { mutableStateOf<Boolean>(false) }
     val tts = remember {
@@ -2021,7 +2182,9 @@ fun HisabAppRoot() {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var recognizerListening by remember { mutableStateOf<Boolean>(false) }
 
-    fun stopSpeechRecognitionNow() {
+    // মাইক্রোফোন রিকগনিশন ও পেন্ডিং রিস্টার্ট সম্পূর্ণ বন্ধ করার ফাংশন
+    fun releaseMicrophoneCompletely() {
+        isMicSessionRequested = false
         mainHandler.removeCallbacksAndMessages(null)
         try {
             speechRecognizer?.cancel()
@@ -2033,14 +2196,17 @@ fun HisabAppRoot() {
 
     DisposableEffect(speechRecognizer) {
         onDispose {
-            stopSpeechRecognitionNow()
+            releaseMicrophoneCompletely()
             speechRecognizer?.destroy()
         }
     }
 
-    fun startVoiceEngineLoop() {
+    // শুধুমাত্র তখনই মাইক্রোফোন চালু হবে যখন ব্যবহারকারী আইকনে চাপ দিয়েছে এবং সেশন সক্রিয় আছে
+    fun startSingleOrActiveSessionListen() {
         val recognizer = speechRecognizer ?: return
-        if (!voiceCommandEnabled || !hasMicPermission || recognizerListening || currentRoute == AppRoute.AUTH) return
+        if (!voiceCommandEnabled || !hasMicPermission || !isMicSessionRequested || recognizerListening || currentRoute == AppRoute.AUTH) {
+            return
+        }
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -2064,25 +2230,31 @@ fun HisabAppRoot() {
 
             override fun onError(error: Int) {
                 recognizerListening = false
-                if (!voiceCommandEnabled) return
+                if (!isMicSessionRequested || !voiceCommandEnabled) {
+                    releaseMicrophoneCompletely()
+                    return
+                }
                 val delay = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 250L
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 900L
-                    else -> 450L
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 800L
+                    else -> 400L
                 }
                 mainHandler.postDelayed({
-                    if (voiceCommandEnabled && hasMicPermission && !recognizerListening && !isAssistantSpeaking && currentRoute != AppRoute.AUTH) {
-                        startVoiceEngineLoop()
+                    if (isMicSessionRequested && voiceCommandEnabled && hasMicPermission && !recognizerListening && !isAssistantSpeaking && currentRoute != AppRoute.AUTH) {
+                        startSingleOrActiveSessionListen()
                     }
                 }, delay)
             }
 
-            fun scheduleNextListen(delayMillis: Long = 400L) {
-                if (!voiceCommandEnabled) return
+            fun scheduleFollowUpListen(delayMillis: Long = 350L) {
+                if (!isMicSessionRequested || !voiceCommandEnabled) {
+                    releaseMicrophoneCompletely()
+                    return
+                }
                 mainHandler.postDelayed({
-                    if (voiceCommandEnabled && hasMicPermission && !recognizerListening && !isAssistantSpeaking && currentRoute != AppRoute.AUTH) {
-                        startVoiceEngineLoop()
+                    if (isMicSessionRequested && voiceCommandEnabled && hasMicPermission && !recognizerListening && !isAssistantSpeaking && currentRoute != AppRoute.AUTH) {
+                        startSingleOrActiveSessionListen()
                     }
                 }, delayMillis)
             }
@@ -2111,17 +2283,18 @@ fun HisabAppRoot() {
                 )
             }
 
-            fun stopHisabSession() {
+            fun stopHisabAndReleaseMic() {
                 pendingDraft = null
                 awaitingFollowUpQuestion = false
                 voiceStage = VoiceStage.STANDBY_ICON_ONLY
+                releaseMicrophoneCompletely()
                 val closeMsg = "হিসাব বন্ধ।"
                 voiceStatusMessage = closeMsg
                 addAssistantMessage(closeMsg)
                 speakBangla(closeMsg)
             }
 
-            fun finalizeEntrySave(draft: VoiceDraft, isNewParty: Boolean) {
+            fun finalizeEntryAndReleaseMic(draft: VoiceDraft, isNewParty: Boolean) {
                 if (isNewParty) {
                     draft.partyOrSourceName?.let { ensurePartyOrSourceExists(draft.category, it) }
                 }
@@ -2130,6 +2303,8 @@ fun HisabAppRoot() {
                 pendingDraft = null
                 awaitingFollowUpQuestion = false
                 voiceStage = VoiceStage.STANDBY_ICON_ONLY
+                // হিসাব যোগ করার সাথে সাথেই মাইক্রোফোন এক্সেস বন্ধ
+                releaseMicrophoneCompletely()
                 voiceStatusMessage = finalMsg
                 addAssistantMessage(finalMsg)
                 speakBangla(finalMsg)
@@ -2138,33 +2313,20 @@ fun HisabAppRoot() {
 
             override fun onResults(results: Bundle?) {
                 recognizerListening = false
-                if (!voiceCommandEnabled) return
+                if (!isMicSessionRequested || !voiceCommandEnabled) {
+                    releaseMicrophoneCompletely()
+                    return
+                }
                 val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 if (best.isNullOrBlank()) {
-                    scheduleNextListen(300L)
+                    scheduleFollowUpListen(250L)
                     return
                 }
 
                 val norm = normalizeCommandText(best)
 
                 if (matchesStopCommand(norm, stopCommandSetting)) {
-                    stopHisabSession()
-                    scheduleNextListen(600L)
-                    return
-                }
-
-                if (voiceStage == VoiceStage.STANDBY_ICON_ONLY) {
-                    if (matchesWakeCommand(norm, wakeCommandSetting)) {
-                        voiceChatMessages.clear()
-                        pendingDraft = null
-                        awaitingFollowUpQuestion = false
-                        voiceStage = VoiceStage.LISTENING_COMMAND
-                        val activeMsg = "হিসাব বলুন।"
-                        voiceStatusMessage = activeMsg
-                        addAssistantMessage(activeMsg)
-                        speakBangla(activeMsg)
-                    }
-                    scheduleNextListen(300L)
+                    stopHisabAndReleaseMic()
                     return
                 }
 
@@ -2174,8 +2336,7 @@ fun HisabAppRoot() {
                 if (voiceStage == VoiceStage.CONFIRM_ENTRY || voiceStage == VoiceStage.CONFIRM_ADD_PARTY) {
                     val draft = pendingDraft
                     if (draft != null && isAffirmativeReply(norm)) {
-                        finalizeEntrySave(draft, draft.isMissingParty)
-                        scheduleNextListen(600L)
+                        finalizeEntryAndReleaseMic(draft, draft.isMissingParty)
                         return
                     }
                     if (draft != null && isNegativeReply(norm)) {
@@ -2186,7 +2347,7 @@ fun HisabAppRoot() {
                         voiceStatusMessage = cancelMsg
                         addAssistantMessage(cancelMsg)
                         speakBangla(cancelMsg)
-                        scheduleNextListen(450L)
+                        scheduleFollowUpListen(400L)
                         return
                     }
                     if (draft != null) {
@@ -2194,7 +2355,7 @@ fun HisabAppRoot() {
                         voiceStatusMessage = askAgain
                         addAssistantMessage(askAgain)
                         speakBangla(askAgain)
-                        scheduleNextListen(450L)
+                        scheduleFollowUpListen(400L)
                         return
                     }
                 }
@@ -2218,6 +2379,7 @@ fun HisabAppRoot() {
                     voiceStatusMessage = followUpQuestion
                     addAssistantMessage(followUpQuestion)
                     speakBangla(followUpQuestion)
+                    scheduleFollowUpListen(450L)
                 } else {
                     pendingDraft = updatedDraft
                     awaitingFollowUpQuestion = true
@@ -2234,9 +2396,8 @@ fun HisabAppRoot() {
                     voiceStatusMessage = promptText
                     addAssistantMessage(promptText)
                     speakBangla(promptText)
+                    scheduleFollowUpListen(450L)
                 }
-
-                scheduleNextListen(500L)
             }
 
             override fun onPartialResults(partialResults: Bundle?) {}
@@ -2254,43 +2415,51 @@ fun HisabAppRoot() {
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasMicPermission = granted
-        if (granted && voiceCommandEnabled && currentRoute != AppRoute.AUTH) {
-            startVoiceEngineLoop()
+        if (granted && isMicSessionRequested && voiceCommandEnabled && currentRoute != AppRoute.AUTH) {
+            startSingleOrActiveSessionListen()
         } else if (!granted) {
+            releaseMicrophoneCompletely()
+            voiceStage = VoiceStage.STANDBY_ICON_ONLY
             scope.launch { snackbarHostState.showSnackbar("ভয়েস কমান্ডের জন্য মাইক্রোফোন অনুমতি দিন।") }
         }
     }
 
-    LaunchedEffect(voiceCommandEnabled, hasMicPermission, currentRoute) {
-        if (!voiceCommandEnabled) {
-            stopSpeechRecognitionNow()
+    // ভয়েস সেটিংস বন্ধ করলে বা AUTH স্ক্রিনে গেলে মাইক্রোফোন সাথে সাথে বন্ধ হবে
+    LaunchedEffect(voiceCommandEnabled, currentRoute) {
+        if (!voiceCommandEnabled || currentRoute == AppRoute.AUTH) {
+            releaseMicrophoneCompletely()
             pendingDraft = null
             awaitingFollowUpQuestion = false
             voiceStage = VoiceStage.STANDBY_ICON_ONLY
-        } else if (hasMicPermission && currentRoute != AppRoute.AUTH) {
-            startVoiceEngineLoop()
-        } else if (!hasMicPermission && currentRoute != AppRoute.AUTH) {
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
+    // অ্যাসিস্ট্যান্ট কথা বললে সাময়িক বিরতি, শেষ হলে শুধু যদি ব্যবহারকারী সেশন সক্রিয় রেখে থাকে তবেই শুনবে
     LaunchedEffect(isAssistantSpeaking) {
         if (isAssistantSpeaking) {
-            stopSpeechRecognitionNow()
-        } else if (voiceCommandEnabled && hasMicPermission && !recognizerListening && currentRoute != AppRoute.AUTH) {
+            mainHandler.removeCallbacksAndMessages(null)
+            try {
+                speechRecognizer?.cancel()
+                speechRecognizer?.stopListening()
+            } catch (_: Exception) {
+            }
+            recognizerListening = false
+        } else if (isMicSessionRequested && voiceCommandEnabled && hasMicPermission && !recognizerListening && currentRoute != AppRoute.AUTH) {
             mainHandler.postDelayed({
-                if (voiceCommandEnabled && hasMicPermission && !recognizerListening && !isAssistantSpeaking && currentRoute != AppRoute.AUTH) {
-                    startVoiceEngineLoop()
+                if (isMicSessionRequested && voiceCommandEnabled && hasMicPermission && !recognizerListening && !isAssistantSpeaking && currentRoute != AppRoute.AUTH) {
+                    startSingleOrActiveSessionListen()
                 }
             }, 250L)
         }
     }
 
-    fun activateHisabByIconOrCommand() {
+    // শুধু মাইক্রোফোন আইকনে চাপ দিলে ভয়েস চালু হবে
+    fun activateHisabByIconTap() {
         if (!voiceCommandEnabled) {
             scope.launch { snackbarHostState.showSnackbar("সেটিংস থেকে ভয়েস কমান্ড চালু করুন।") }
             return
         }
+        isMicSessionRequested = true
         if (!hasMicPermission) {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
@@ -2312,15 +2481,17 @@ fun HisabAppRoot() {
         )
         speakBangla(msg)
         if (!recognizerListening) {
-            startVoiceEngineLoop()
+            startSingleOrActiveSessionListen()
         }
     }
 
-    fun deactivateHisabKeepVoiceAccess() {
+    // বন্ধ বা বাতিল করলে মাইক্রোফোন এক্সেস সাথে সাথে বন্ধ হবে
+    fun deactivateHisabAndReleaseMic() {
         pendingDraft = null
         awaitingFollowUpQuestion = false
         heardTranscript = ""
         voiceStage = VoiceStage.STANDBY_ICON_ONLY
+        releaseMicrophoneCompletely()
         val msg = "হিসাব বন্ধ।"
         voiceStatusMessage = msg
         voiceChatMessages.add(
@@ -2332,9 +2503,6 @@ fun HisabAppRoot() {
             )
         )
         speakBangla(msg)
-        if (voiceCommandEnabled && !recognizerListening && hasMicPermission && currentRoute != AppRoute.AUTH) {
-            mainHandler.postDelayed({ startVoiceEngineLoop() }, 300L)
-        }
     }
 
     fun openPartyDetail(group: GroupedEntry, fromRoute: AppRoute) {
@@ -2562,7 +2730,7 @@ fun HisabAppRoot() {
     }
 
     val isAuthScreen = currentRoute == AppRoute.AUTH
-    val isHisabActive = voiceCommandEnabled && voiceStage != VoiceStage.STANDBY_ICON_ONLY
+    val isHisabActive = voiceCommandEnabled && isMicSessionRequested && voiceStage != VoiceStage.STANDBY_ICON_ONLY
 
     Scaffold(
         containerColor = when {
@@ -2689,9 +2857,9 @@ fun HisabAppRoot() {
                     hasAccess = hasMicPermission,
                     onClick = {
                         if (isHisabActive) {
-                            deactivateHisabKeepVoiceAccess()
+                            deactivateHisabAndReleaseMic()
                         } else {
-                            activateHisabByIconOrCommand()
+                            activateHisabByIconTap()
                         }
                     }
                 )
@@ -2730,6 +2898,8 @@ fun HisabAppRoot() {
                                     pendingDraft = null
                                     awaitingFollowUpQuestion = false
                                     voiceStage = VoiceStage.STANDBY_ICON_ONLY
+                                    // হিসাব যোগ করার সাথে সাথেই মাইক্রোফোন এক্সেস বন্ধ
+                                    releaseMicrophoneCompletely()
                                     voiceStatusMessage = finalMsg
                                     voiceChatMessages.add(
                                         VoiceChatMessage(
@@ -2746,7 +2916,9 @@ fun HisabAppRoot() {
                             onCancel = {
                                 pendingDraft = null
                                 awaitingFollowUpQuestion = false
-                                val msg = "বাতিল। হিসাব বলুন।"
+                                voiceStage = VoiceStage.STANDBY_ICON_ONLY
+                                releaseMicrophoneCompletely()
+                                val msg = "বাতিল। মাইক্রোফোন বন্ধ করা হয়েছে।"
                                 voiceStatusMessage = msg
                                 voiceChatMessages.add(
                                     VoiceChatMessage(
@@ -2758,7 +2930,7 @@ fun HisabAppRoot() {
                                 )
                                 speakBangla(msg)
                             },
-                            onStop = { deactivateHisabKeepVoiceAccess() }
+                            onStop = { deactivateHisabAndReleaseMic() }
                         )
                     }
 
@@ -3027,12 +3199,10 @@ fun HisabAppRoot() {
                         onToggleVoiceCommand = { enabled ->
                             voiceCommandEnabled = enabled
                             if (!enabled) {
-                                stopSpeechRecognitionNow()
+                                releaseMicrophoneCompletely()
                                 pendingDraft = null
                                 awaitingFollowUpQuestion = false
                                 voiceStage = VoiceStage.STANDBY_ICON_ONLY
-                            } else if (!hasMicPermission) {
-                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             }
                             persistAllSettings()
                             scope.launch {
@@ -4635,7 +4805,7 @@ private fun SettingsManagementScreen(
                                 color = NavyHeaderColor
                             )
                             Text(
-                                text = if (voiceCommandEnabled) "ভয়েস কমান্ড চালু আছে" else "ভয়েস কমান্ড বন্ধ আছে",
+                                text = if (voiceCommandEnabled) "আইকনে চাপ দিলে মাইক্রোফোন চালু হবে" else "ভয়েস কমান্ড বন্ধ আছে",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (voiceCommandEnabled) BalanceGreenDark else ExpenseRedDark
