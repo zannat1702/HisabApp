@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -71,15 +72,12 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -94,13 +92,11 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -149,6 +145,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileOutputStream
@@ -185,7 +183,7 @@ private const val KEY_NOTIFS_JSON = "persistent_notifications_json"
 private const val KEY_USERS_JSON = "registered_users_json"
 
 private enum class AppRoute {
-    AUTH, HOME, INCOME, EXPENSE, TRANSACTION, SETTINGS, PARTY_DETAIL
+    AUTH, HOME, SETTINGS, PARTY_DETAIL
 }
 
 private enum class LedgerKind {
@@ -1336,6 +1334,9 @@ fun HisabAppRoot() {
 
     val currentBalance = (totalIncome - totalExpense).coerceAtLeast(0.0)
 
+    var popupCategoryLabel by remember { mutableStateOf<String?>(null) }
+    var showAddEntryPopup by remember { mutableStateOf(false) }
+
     fun groupsForLabel(categoryLabel: String) = when (categoryLabel) {
         "আয়" -> incomeGroups
         "ব্যয়" -> expenseGroups
@@ -1866,7 +1867,7 @@ fun HisabAppRoot() {
         scope.launch { snackbarHostState.showSnackbar("ইমেইল সফলভাবে ভেরিফাই হয়েছে!") }
     }
 
-    fun completeAuthenticationAndGoSettings(
+    fun completeAuthenticationAndGoHome(
         accName: String,
         accUsername: String,
         accEmail: String,
@@ -1894,7 +1895,7 @@ fun HisabAppRoot() {
             showImportConfirmDialog = true
         }
 
-        currentRoute = AppRoute.SETTINGS
+        currentRoute = AppRoute.HOME
         pushNotification("অ্যাকাউন্ট সক্রিয়", bannerMsg)
         scope.launch { snackbarHostState.showSnackbar(bannerMsg) }
     }
@@ -2179,6 +2180,58 @@ fun HisabAppRoot() {
         }
     }
 
+    val activePopupCategory = popupCategoryLabel
+    if (activePopupCategory != null) {
+        CategorySummaryPopupDialog(
+            categoryLabel = activePopupCategory,
+            groups = groupsForLabel(activePopupCategory),
+            onDismiss = { popupCategoryLabel = null },
+            onSelectGroup = { grp ->
+                popupCategoryLabel = null
+                openPartyDetail(grp, AppRoute.HOME)
+            }
+        )
+    }
+
+    if (showAddEntryPopup) {
+        QuickAddEntryPopupDialog(
+            incomeSources = incomeSources,
+            expenseSources = expenseSources,
+            shopNames = shopNames,
+            loanLenders = loanLenders,
+            receivablePersons = receivablePersons,
+            onDismiss = { showAddEntryPopup = false },
+            onAddPartyOrSource = { cat, name -> ensurePartyOrSourceExists(cat, name) },
+            onSaveIncome = { src, amt, note ->
+                updateTotalsAndGroups(VoiceCategory.INCOME, TransactionType.EXPENSE_PURCHASE, src, amt, currentDateFormatted(), note)
+                showAddEntryPopup = false
+                scope.launch { snackbarHostState.showSnackbar("আয় যুক্ত হয়েছে") }
+            },
+            onSaveExpense = { src, amt, note ->
+                updateTotalsAndGroups(VoiceCategory.EXPENSE, TransactionType.EXPENSE_PURCHASE, src, amt, currentDateFormatted(), note)
+                showAddEntryPopup = false
+                scope.launch { snackbarHostState.showSnackbar("ব্যয় যুক্ত হয়েছে") }
+            },
+            onSaveShopDue = { shop, amt, isDeposit, note ->
+                val tType = if (isDeposit) TransactionType.EXPENSE_DEPOSIT else TransactionType.EXPENSE_PURCHASE
+                updateTotalsAndGroups(VoiceCategory.SHOP_DUE, tType, shop, amt, currentDateFormatted(), note)
+                showAddEntryPopup = false
+                scope.launch { snackbarHostState.showSnackbar("দোকানের হিসাব যুক্ত হয়েছে") }
+            },
+            onSaveLoanOrReceivable = { kind, person, amt, isRepayment, note ->
+                val cat = if (kind == LedgerKind.LOAN) VoiceCategory.LOAN else VoiceCategory.RECEIVABLE
+                val tType = if (kind == LedgerKind.LOAN) {
+                    if (isRepayment) TransactionType.LOAN_REPAID_BY_ME else TransactionType.LOAN_TOOK
+                } else {
+                    if (isRepayment) TransactionType.LOAN_REPAID_TO_ME else TransactionType.LOAN_GAVE
+                }
+                updateTotalsAndGroups(cat, tType, person, amt, currentDateFormatted(), note)
+                showAddEntryPopup = false
+                scope.launch { snackbarHostState.showSnackbar("লেনদেন যুক্ত হয়েছে") }
+            }
+        )
+    }
+
     if (showNotificationsDialog) {
         AlertDialog(
             onDismissRequest = { showNotificationsDialog = false },
@@ -2382,6 +2435,10 @@ fun HisabAppRoot() {
                             IconButton(onClick = { currentRoute = previousRouteBeforeDetail }) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "ফিরে যান")
                             }
+                        } else if (currentRoute == AppRoute.SETTINGS) {
+                            IconButton(onClick = { currentRoute = AppRoute.HOME }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "হোমপেজ")
+                            }
                         }
                     },
                     title = {
@@ -2461,6 +2518,11 @@ fun HisabAppRoot() {
                                     Icon(Icons.Filled.Notifications, contentDescription = "নোটিফিকেশন")
                                 }
                             }
+                            if (currentRoute != AppRoute.SETTINGS) {
+                                IconButton(onClick = { currentRoute = AppRoute.SETTINGS }) {
+                                    Icon(Icons.Filled.Settings, contentDescription = "সেটিংস")
+                                }
+                            }
                             IconButton(onClick = { performLogoutToAuthScreen() }) {
                                 Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "লগআউট")
                             }
@@ -2470,26 +2532,51 @@ fun HisabAppRoot() {
             }
         },
         floatingActionButton = {
-            if (!isAuthScreen && currentRoute != AppRoute.PARTY_DETAIL && voiceCommandEnabled) {
-                RightSideVoiceIconOnlyButton(
-                    isActive = isHisabActive,
-                    hasAccess = hasMicPermission,
-                    onClick = {
-                        if (isHisabActive) closeVoiceSession("হিসাব বন্ধ।")
-                        else activateHisabByIconTap()
+            if (!isAuthScreen && currentRoute != AppRoute.PARTY_DETAIL) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        onClick = { showAddEntryPopup = true },
+                        shape = CircleShape,
+                        color = BalanceGreenDark,
+                        contentColor = Color.White,
+                        shadowElevation = 6.dp,
+                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.85f)),
+                        modifier = Modifier.size(50.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "নতুন তথ্য যোগ করুন",
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     }
-                )
+
+                    if (voiceCommandEnabled) {
+                        RightSideVoiceIconOnlyButton(
+                            isActive = isHisabActive,
+                            hasAccess = hasMicPermission,
+                            onClick = {
+                                if (isHisabActive) closeVoiceSession("হিসাব বন্ধ।")
+                                else activateHisabByIconTap()
+                            }
+                        )
+                    }
+                }
             }
         },
         bottomBar = {
-            if (!isAuthScreen && currentRoute != AppRoute.PARTY_DETAIL) {
+            if (!isAuthScreen && currentRoute != AppRoute.PARTY_DETAIL && isHisabActive) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(if (currentRoute == AppRoute.HOME) DarkCanvasBg else Color.Transparent)
                 ) {
                     AnimatedVisibility(
-                        visible = isHisabActive,
+                        visible = true,
                         enter = fadeIn(animationSpec = tween(240)) + expandVertically(animationSpec = tween(260, easing = FastOutSlowInEasing)),
                         exit = fadeOut(animationSpec = tween(200)) + shrinkVertically(animationSpec = tween(220, easing = FastOutSlowInEasing))
                     ) {
@@ -2503,51 +2590,6 @@ fun HisabAppRoot() {
                             onConfirm = { draft?.let(::commitPendingDraftAndReleaseMic) },
                             onCancel = { closeVoiceSession("বাতিল। মাইক্রোফোন বন্ধ করা হয়েছে।") },
                             onStop = { closeVoiceSession("হিসাব বন্ধ।") }
-                        )
-                    }
-
-                    val navColors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = WhiteOnNavy,
-                        selectedTextColor = WhiteOnNavy,
-                        indicatorColor = LightBlueIndicator,
-                        unselectedIconColor = WhiteOnNavy.copy(alpha = 0.72f),
-                        unselectedTextColor = WhiteOnNavy.copy(alpha = 0.72f)
-                    )
-                    NavigationBar(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy) {
-                        NavigationBarItem(
-                            selected = currentRoute == AppRoute.HOME,
-                            onClick = { currentRoute = AppRoute.HOME },
-                            icon = { Icon(Icons.Filled.Home, contentDescription = null) },
-                            label = { Text("হোমপেজ", maxLines = 1) },
-                            colors = navColors
-                        )
-                        NavigationBarItem(
-                            selected = currentRoute == AppRoute.INCOME,
-                            onClick = { currentRoute = AppRoute.INCOME },
-                            icon = { Icon(Icons.Filled.RemoveCircleOutline, contentDescription = null) },
-                            label = { Text("আয়", maxLines = 1) },
-                            colors = navColors
-                        )
-                        NavigationBarItem(
-                            selected = currentRoute == AppRoute.EXPENSE,
-                            onClick = { currentRoute = AppRoute.EXPENSE },
-                            icon = { Icon(Icons.Filled.RemoveCircleOutline, contentDescription = null) },
-                            label = { Text("ব্যয়", maxLines = 1) },
-                            colors = navColors
-                        )
-                        NavigationBarItem(
-                            selected = currentRoute == AppRoute.TRANSACTION,
-                            onClick = { currentRoute = AppRoute.TRANSACTION },
-                            icon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null) },
-                            label = { Text("লেনদেন", maxLines = 1) },
-                            colors = navColors
-                        )
-                        NavigationBarItem(
-                            selected = currentRoute == AppRoute.SETTINGS,
-                            onClick = { currentRoute = AppRoute.SETTINGS },
-                            icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                            label = { Text("সেটিংস", maxLines = 1) },
-                            colors = navColors
                         )
                     }
                 }
@@ -2579,7 +2621,7 @@ fun HisabAppRoot() {
                             }
                             if (existingIdx >= 0) registeredUsers[existingIdx] = newAcc else registeredUsers.add(newAcc)
                             saveUsersToPrefs(context, registeredUsers)
-                            completeAuthenticationAndGoSettings(
+                            completeAuthenticationAndGoHome(
                                 accName = newAcc.fullName,
                                 accUsername = newAcc.username,
                                 accEmail = newAcc.email,
@@ -2588,7 +2630,7 @@ fun HisabAppRoot() {
                             )
                         },
                         onLoginSuccess = { matchedAcc ->
-                            completeAuthenticationAndGoSettings(
+                            completeAuthenticationAndGoHome(
                                 accName = matchedAcc.fullName,
                                 accUsername = matchedAcc.username,
                                 accEmail = matchedAcc.email,
@@ -2608,79 +2650,8 @@ fun HisabAppRoot() {
                         totalLoanDue = totalLoanDue,
                         totalReceivable = totalReceivable,
                         recentActivities = recentActivities,
-                        onNavigate = { currentRoute = it },
+                        onOpenCategoryPopup = { popupCategoryLabel = it },
                         onOpenActivityDetail = ::openDetailByActivity
-                    )
-                }
-
-                AppRoute.INCOME -> {
-                    HiddenFormWithPaginatedListScreen(
-                        addButtonTitle = "আয় যুক্ত করুন",
-                        listSectionTitle = "আয়ের লিস্ট",
-                        selectorLabel = "আয়ের উৎস নির্বাচন করুন",
-                        amountLabel = "টাকার পরিমাণ",
-                        submitButtonLabel = "আয় জমা দিন",
-                        options = incomeSources,
-                        groups = incomeGroups,
-                        onAddOption = { ensurePartyOrSourceExists(VoiceCategory.INCOME, it) },
-                        onSubmitSimpleEntry = { src, amt, note ->
-                            updateTotalsAndGroups(VoiceCategory.INCOME, TransactionType.EXPENSE_PURCHASE, src, amt, currentDateFormatted(), note)
-                            scope.launch { snackbarHostState.showSnackbar("আয় যুক্ত হয়েছে") }
-                        },
-                        onSelectGroup = { openPartyDetail(it, AppRoute.INCOME) }
-                    )
-                }
-
-                AppRoute.EXPENSE -> {
-                    HiddenFormWithPaginatedListScreen(
-                        addButtonTitle = "ব্যয় যুক্ত করুন",
-                        listSectionTitle = "ব্যয়ের লিস্ট",
-                        selectorLabel = "ব্যয়ের খাত নির্বাচন করুন",
-                        amountLabel = "টাকার পরিমাণ",
-                        submitButtonLabel = "ব্যয় জমা দিন",
-                        options = expenseSources,
-                        groups = expenseGroups,
-                        onAddOption = { ensurePartyOrSourceExists(VoiceCategory.EXPENSE, it) },
-                        onSubmitSimpleEntry = { src, amt, note ->
-                            updateTotalsAndGroups(VoiceCategory.EXPENSE, TransactionType.EXPENSE_PURCHASE, src, amt, currentDateFormatted(), note)
-                            scope.launch { snackbarHostState.showSnackbar("ব্যয় যুক্ত হয়েছে") }
-                        },
-                        onSelectGroup = { openPartyDetail(it, AppRoute.EXPENSE) }
-                    )
-                }
-
-                AppRoute.TRANSACTION -> {
-                    TransactionPageScreen(
-                        shopNames = shopNames,
-                        loanLenders = loanLenders,
-                        receivablePersons = receivablePersons,
-                        shopDueGroups = shopDueGroups,
-                        loanGroups = loanGroups,
-                        receivableGroups = receivableGroups,
-                        onAddParty = { kind, name ->
-                            val cat = when (kind) {
-                                LedgerKind.SHOP_DUE -> VoiceCategory.SHOP_DUE
-                                LedgerKind.LOAN -> VoiceCategory.LOAN
-                                LedgerKind.RECEIVABLE -> VoiceCategory.RECEIVABLE
-                            }
-                            ensurePartyOrSourceExists(cat, name)
-                        },
-                        onSaveShopDue = { shop, dueAmt, isDeposit, note ->
-                            val tType = if (isDeposit) TransactionType.EXPENSE_DEPOSIT else TransactionType.EXPENSE_PURCHASE
-                            updateTotalsAndGroups(VoiceCategory.SHOP_DUE, tType, shop, dueAmt, currentDateFormatted(), note)
-                            scope.launch { snackbarHostState.showSnackbar("দোকানের হিসাব যুক্ত হয়েছে") }
-                        },
-                        onSaveLoanOrReceivable = { kind, person, amt, isRepayment, note ->
-                            val cat = if (kind == LedgerKind.LOAN) VoiceCategory.LOAN else VoiceCategory.RECEIVABLE
-                            val tType = if (kind == LedgerKind.LOAN) {
-                                if (isRepayment) TransactionType.LOAN_REPAID_BY_ME else TransactionType.LOAN_TOOK
-                            } else {
-                                if (isRepayment) TransactionType.LOAN_REPAID_TO_ME else TransactionType.LOAN_GAVE
-                            }
-                            updateTotalsAndGroups(cat, tType, person, amt, currentDateFormatted(), note)
-                            scope.launch { snackbarHostState.showSnackbar("লেনদেন যুক্ত হয়েছে") }
-                        },
-                        onSelectGroup = { openPartyDetail(it, AppRoute.TRANSACTION) }
                     )
                 }
 
@@ -2813,6 +2784,430 @@ fun HisabAppRoot() {
                                 deleteSingleEntry(latestGroup.categoryLabel, latestGroup.keyName, entryUid)
                             }
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategorySummaryPopupDialog(
+    categoryLabel: String,
+    groups: List<GroupedEntry>,
+    onDismiss: () -> Unit,
+    onSelectGroup: (GroupedEntry) -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 36.dp, vertical = 140.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Card(
+                modifier = Modifier.fillMaxSize(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF151821)),
+                border = BorderStroke(1.dp, NeonLimeAccent.copy(alpha = 0.45f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "$categoryLabel — বিস্তারিত",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = NeonLimeAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "বন্ধ করুন",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 6.dp),
+                        color = Color.White.copy(alpha = 0.15f)
+                    )
+
+                    if (groups.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "$categoryLabel বিভাগে কোনো হিসাব এখনো নেই।",
+                                fontSize = 13.sp,
+                                color = Color.White.copy(alpha = 0.72f),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(groups, key = { "${it.categoryLabel}_${it.keyName}" }) { grp ->
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onSelectGroup(grp) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = CardDefaults.cardColors(containerColor = Color(0xFF202534)),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = grp.keyName,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "সর্বশেষ: ${grp.latestDate} • ${grp.entries.size}টি এন্ট্রি",
+                                                fontSize = 11.sp,
+                                                color = Color.White.copy(alpha = 0.7f),
+                                                maxLines = 1
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = grp.latestShortStatus,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (grp.isPositive) NeonLimeAccent else Color(0xFFFF8A8A),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        color = Color.White.copy(alpha = 0.15f)
+                    )
+
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Button(
+                            onClick = onDismiss,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = NavyHeaderColor,
+                                contentColor = WhiteOnNavy
+                            ),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("বন্ধ করুন", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickAddEntryPopupDialog(
+    incomeSources: List<String>,
+    expenseSources: List<String>,
+    shopNames: List<String>,
+    loanLenders: List<String>,
+    receivablePersons: List<String>,
+    onDismiss: () -> Unit,
+    onAddPartyOrSource: (VoiceCategory, String) -> Unit,
+    onSaveIncome: (source: String, amount: Double, note: String) -> Unit,
+    onSaveExpense: (source: String, amount: Double, note: String) -> Unit,
+    onSaveShopDue: (shop: String, amount: Double, isDeposit: Boolean, note: String) -> Unit,
+    onSaveLoanOrReceivable: (kind: LedgerKind, person: String, amount: Double, isRepayment: Boolean, note: String) -> Unit
+) {
+    var selectedMode by remember { mutableIntStateOf(0) } // 0: আয়, 1: ব্যয়, 2: লেনদেন
+    var ledgerKind by remember { mutableStateOf(LedgerKind.SHOP_DUE) }
+
+    val activeOptions = when (selectedMode) {
+        0 -> incomeSources
+        1 -> expenseSources
+        else -> when (ledgerKind) {
+            LedgerKind.SHOP_DUE -> shopNames
+            LedgerKind.LOAN -> loanLenders
+            LedgerKind.RECEIVABLE -> receivablePersons
+        }
+    }
+
+    var selectedName by remember(selectedMode, ledgerKind, activeOptions) {
+        mutableStateOf(activeOptions.firstOrNull() ?: "")
+    }
+    var showAddNewName by remember { mutableStateOf(false) }
+    var newNameText by remember { mutableStateOf("") }
+    var amountText by remember { mutableStateOf("") }
+    var isSecondActionChecked by remember { mutableStateOf(false) }
+    var noteText by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 36.dp, vertical = 140.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Card(
+                modifier = Modifier.fillMaxSize(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, NavyHeaderColor.copy(alpha = 0.35f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "নতুন হিসাব যোগ করুন",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = NavyHeaderColor
+                        )
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Filled.Close, contentDescription = "বন্ধ করুন", modifier = Modifier.size(20.dp))
+                        }
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("আয়", "ব্যয়", "লেনদেন").forEachIndexed { idx, title ->
+                                    FilterChip(
+                                        selected = selectedMode == idx,
+                                        onClick = {
+                                            selectedMode = idx
+                                            isSecondActionChecked = false
+                                            showAddNewName = false
+                                            errorMsg = null
+                                        },
+                                        label = { Text(title, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (selectedMode == 2) {
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        LedgerKind.SHOP_DUE to "দোকানের বাকি",
+                                        LedgerKind.LOAN to "ঋণ",
+                                        LedgerKind.RECEIVABLE to "আমি পাবো"
+                                    ).forEach { (kind, label) ->
+                                        FilterChip(
+                                            selected = ledgerKind == kind,
+                                            onClick = {
+                                                ledgerKind = kind
+                                                isSecondActionChecked = false
+                                                showAddNewName = false
+                                                errorMsg = null
+                                            },
+                                            label = { Text(label, fontSize = 11.sp, maxLines = 1) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            DropdownWithAddOption(
+                                label = "নাম / খাত নির্বাচন করুন",
+                                items = activeOptions,
+                                selectedItem = selectedName,
+                                addOptionText = "নতুন নাম যুক্ত করুন",
+                                onSelectItem = { selectedName = it; showAddNewName = false; errorMsg = null },
+                                onClickAddOption = { showAddNewName = true }
+                            )
+                        }
+
+                        if (showAddNewName) {
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = newNameText,
+                                        onValueChange = { newNameText = it },
+                                        label = { Text("নতুন নাম") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val clean = newNameText.trim()
+                                            if (clean.isNotEmpty()) {
+                                                val cat = when (selectedMode) {
+                                                    0 -> VoiceCategory.INCOME
+                                                    1 -> VoiceCategory.EXPENSE
+                                                    else -> when (ledgerKind) {
+                                                        LedgerKind.SHOP_DUE -> VoiceCategory.SHOP_DUE
+                                                        LedgerKind.LOAN -> VoiceCategory.LOAN
+                                                        LedgerKind.RECEIVABLE -> VoiceCategory.RECEIVABLE
+                                                    }
+                                                }
+                                                onAddPartyOrSource(cat, clean)
+                                                selectedName = clean
+                                                newNameText = ""
+                                                showAddNewName = false
+                                            }
+                                        }
+                                    ) { Text("যোগ") }
+                                }
+                            }
+                        }
+
+                        item {
+                            OutlinedTextField(
+                                value = amountText,
+                                onValueChange = { amountText = it; errorMsg = null },
+                                label = { Text("টাকার পরিমাণ") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        if (selectedMode == 2) {
+                            item {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = isSecondActionChecked,
+                                        onCheckedChange = { isSecondActionChecked = it }
+                                    )
+                                    Text(
+                                        text = if (ledgerKind == LedgerKind.SHOP_DUE) {
+                                            "এটি পূর্বের বাকি বাবদ জমাকৃত টাকা"
+                                        } else {
+                                            "এটি ঋণ বা পাওনা পরিশোধের টাকা"
+                                        },
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        item {
+                            OutlinedTextField(
+                                value = noteText,
+                                onValueChange = { noteText = it },
+                                label = { Text("নোট (ঐচ্ছিক)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        if (errorMsg != null) {
+                            item {
+                                Text(errorMsg!!, color = ExpenseRedDark, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+                    ) {
+                        Button(
+                            onClick = {
+                                val amt = amountText.trim().toDoubleOrNull()
+                                if (selectedName.isBlank()) {
+                                    errorMsg = "একটি নাম বা খাত নির্বাচন করুন।"
+                                    return@Button
+                                }
+                                if (amt == null || amt <= 0.0) {
+                                    errorMsg = "সঠিক টাকার পরিমাণ লিখুন।"
+                                    return@Button
+                                }
+                                when (selectedMode) {
+                                    0 -> onSaveIncome(selectedName, amt, noteText.trim())
+                                    1 -> onSaveExpense(selectedName, amt, noteText.trim())
+                                    else -> {
+                                        if (ledgerKind == LedgerKind.SHOP_DUE) {
+                                            onSaveShopDue(selectedName, amt, isSecondActionChecked, noteText.trim())
+                                        } else {
+                                            onSaveLoanOrReceivable(ledgerKind, selectedName, amt, isSecondActionChecked, noteText.trim())
+                                        }
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = BalanceGreenDark, contentColor = Color.White)
+                        ) {
+                            Text("সংরক্ষণ করুন", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        OutlinedButton(onClick = onDismiss) {
+                            Text("বন্ধ করুন", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
                     }
                 }
             }
@@ -3129,7 +3524,7 @@ private fun HomeDashboardScreen(
     totalLoanDue: Double,
     totalReceivable: Double,
     recentActivities: List<RecentActivityItem>,
-    onNavigate: (AppRoute) -> Unit,
+    onOpenCategoryPopup: (String) -> Unit,
     onOpenActivityDetail: (RecentActivityItem) -> Unit
 ) {
     var currentPage by remember { mutableIntStateOf(0) }
@@ -3179,11 +3574,11 @@ private fun HomeDashboardScreen(
                     totalShopDue = totalShopDue,
                     totalLoanDue = totalLoanDue,
                     totalReceivable = totalReceivable,
-                    onIncomeClick = { onNavigate(AppRoute.INCOME) },
-                    onExpenseClick = { onNavigate(AppRoute.EXPENSE) },
-                    onShopDueClick = { onNavigate(AppRoute.TRANSACTION) },
-                    onLoanClick = { onNavigate(AppRoute.TRANSACTION) },
-                    onReceivableClick = { onNavigate(AppRoute.TRANSACTION) }
+                    onIncomeAmountClick = { onOpenCategoryPopup("আয়") },
+                    onExpenseAmountClick = { onOpenCategoryPopup("ব্যয়") },
+                    onShopDueAmountClick = { onOpenCategoryPopup("দোকানের বাকি") },
+                    onLoanAmountClick = { onOpenCategoryPopup("ঋণ") },
+                    onReceivableAmountClick = { onOpenCategoryPopup("আমি পাবো") }
                 )
             }
         }
@@ -3247,11 +3642,11 @@ private fun CompactImageCardDesign(
     totalShopDue: Double,
     totalLoanDue: Double,
     totalReceivable: Double,
-    onIncomeClick: () -> Unit,
-    onExpenseClick: () -> Unit,
-    onShopDueClick: () -> Unit,
-    onLoanClick: () -> Unit,
-    onReceivableClick: () -> Unit
+    onIncomeAmountClick: () -> Unit,
+    onExpenseAmountClick: () -> Unit,
+    onShopDueAmountClick: () -> Unit,
+    onLoanAmountClick: () -> Unit,
+    onReceivableAmountClick: () -> Unit
 ) {
     var isBalanceHidden by remember { mutableStateOf(false) }
 
@@ -3329,8 +3724,6 @@ private fun CompactImageCardDesign(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onIncomeClick)
                         .padding(vertical = 1.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -3344,7 +3737,18 @@ private fun CompactImageCardDesign(
                         }
                         Text("মোট আয়", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                     }
-                    Text(formatTakaWord(totalIncome), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = formatTakaWord(totalIncome),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onIncomeAmountClick)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
                 }
 
                 HorizontalDivider(thickness = 1.dp, color = Color.White.copy(alpha = 0.25f))
@@ -3352,8 +3756,6 @@ private fun CompactImageCardDesign(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onExpenseClick)
                         .padding(vertical = 1.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -3367,7 +3769,18 @@ private fun CompactImageCardDesign(
                         }
                         Text("মোট ব্যয়", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                     }
-                    Text(formatTakaWord(totalExpense), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = formatTakaWord(totalExpense),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onExpenseAmountClick)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
                 }
             }
         }
@@ -3388,11 +3801,11 @@ private fun CompactImageCardDesign(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    SummaryStatColumn("দোকানের বাকি", formatBalanceCommaTk(totalShopDue), onShopDueClick, Modifier.weight(1f))
+                    SummaryStatColumn("দোকানের বাকি", formatBalanceCommaTk(totalShopDue), onShopDueAmountClick, Modifier.weight(1f))
                     VerticalDivider(modifier = Modifier.height(34.dp), thickness = 1.dp, color = Color.White.copy(alpha = 0.25f))
-                    SummaryStatColumn("ঋণ (পাবে)", formatBalanceCommaTk(totalLoanDue), onLoanClick, Modifier.weight(1f))
+                    SummaryStatColumn("ঋণ (পাবে)", formatBalanceCommaTk(totalLoanDue), onLoanAmountClick, Modifier.weight(1f))
                     VerticalDivider(modifier = Modifier.height(34.dp), thickness = 1.dp, color = Color.White.copy(alpha = 0.25f))
-                    SummaryStatColumn("আমি পাবো", formatBalanceCommaTk(totalReceivable), onReceivableClick, Modifier.weight(1f))
+                    SummaryStatColumn("আমি পাবো", formatBalanceCommaTk(totalReceivable), onReceivableAmountClick, Modifier.weight(1f))
                 }
             }
         }
@@ -3403,14 +3816,11 @@ private fun CompactImageCardDesign(
 private fun SummaryStatColumn(
     label: String,
     value: String,
-    onClick: () -> Unit,
+    onAmountClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 2.dp),
+        modifier = modifier.padding(horizontal = 4.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
@@ -3429,7 +3839,11 @@ private fun SummaryStatColumn(
             fontWeight = FontWeight.Bold,
             color = Color.White,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onAmountClick)
+                .padding(horizontal = 4.dp, vertical = 2.dp)
         )
     }
 }
@@ -3572,351 +3986,6 @@ private fun HeaderProfileAvatar(bitmap: ImageBitmap?, size: Dp, onClick: () -> U
             Image(bitmap = bitmap, contentDescription = "প্রোফাইল ছবি", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         } else {
             Icon(Icons.Filled.Person, contentDescription = "প্রোফাইল", tint = NavyHeaderColor, modifier = Modifier.size(size * 0.62f))
-        }
-    }
-}
-
-@Composable
-private fun HiddenFormWithPaginatedListScreen(
-    addButtonTitle: String,
-    listSectionTitle: String,
-    selectorLabel: String,
-    amountLabel: String,
-    submitButtonLabel: String,
-    options: List<String>,
-    groups: List<GroupedEntry>,
-    onAddOption: (String) -> Unit,
-    onSubmitSimpleEntry: (selectedOption: String, amount: Double, note: String) -> Unit,
-    onSelectGroup: (GroupedEntry) -> Unit
-) {
-    var isFormExpanded by remember { mutableStateOf(false) }
-    var selectedOption by remember(options) { mutableStateOf(options.firstOrNull() ?: "") }
-    var showAddInline by remember { mutableStateOf(false) }
-    var newOptionText by remember { mutableStateOf("") }
-    var amountText by remember { mutableStateOf("") }
-    var noteText by remember { mutableStateOf("") }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-
-    var currentPage by remember { mutableIntStateOf(0) }
-    val pageSize = 10
-    val totalPages = maxOf(1, ceil(groups.size.toDouble() / pageSize).toInt())
-    if (currentPage >= totalPages) currentPage = totalPages - 1
-    val pagedGroups = groups.drop(currentPage * pageSize).take(pageSize)
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        item {
-            Button(
-                onClick = { isFormExpanded = !isFormExpanded; errorMsg = null },
-                colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy),
-                modifier = Modifier.fillMaxWidth().height(46.dp)
-            ) {
-                Icon(if (isFormExpanded) Icons.Filled.Close else Icons.Filled.Add, contentDescription = null)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (isFormExpanded) "ফরম লুকান" else addButtonTitle, fontWeight = FontWeight.Bold)
-            }
-        }
-
-        if (isFormExpanded) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        DropdownWithAddOption(
-                            label = selectorLabel,
-                            items = options,
-                            selectedItem = selectedOption,
-                            addOptionText = "নতুন যুক্ত করুন",
-                            onSelectItem = { selectedOption = it; showAddInline = false; errorMsg = null },
-                            onClickAddOption = { showAddInline = true }
-                        )
-
-                        if (showAddInline) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(value = newOptionText, onValueChange = { newOptionText = it }, label = { Text("নতুন নাম লিখুন") }, singleLine = true, modifier = Modifier.weight(1f))
-                                Button(
-                                    onClick = {
-                                        val clean = newOptionText.trim()
-                                        if (clean.isNotEmpty()) {
-                                            onAddOption(clean)
-                                            selectedOption = clean
-                                            newOptionText = ""
-                                            showAddInline = false
-                                        }
-                                    }
-                                ) { Text("যোগ") }
-                            }
-                        }
-
-                        OutlinedTextField(value = amountText, onValueChange = { amountText = it; errorMsg = null }, label = { Text(amountLabel) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = noteText, onValueChange = { noteText = it }, label = { Text("নোট (ঐচ্ছিক)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-
-                        if (errorMsg != null) Text(errorMsg!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-
-                        Button(
-                            onClick = {
-                                val amt = amountText.trim().toDoubleOrNull()
-                                if (selectedOption.isBlank()) {
-                                    errorMsg = "অনুগ্রহ করে একটি নাম বা উৎস নির্বাচন করুন।"
-                                    return@Button
-                                }
-                                if (amt == null || amt <= 0.0) {
-                                    errorMsg = "সঠিক টাকার পরিমাণ লিখুন।"
-                                    return@Button
-                                }
-                                onSubmitSimpleEntry(selectedOption, amt, noteText.trim())
-                                amountText = ""
-                                noteText = ""
-                                isFormExpanded = false
-                            },
-                            modifier = Modifier.fillMaxWidth().height(46.dp)
-                        ) {
-                            Text(submitButtonLabel, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Text(text = listSectionTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = NavyHeaderColor)
-        }
-
-        if (pagedGroups.isEmpty()) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
-                    Text("এখনো কোনো এন্ট্রি যুক্ত করা হয়নি।", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
-                }
-            }
-        } else {
-            items(pagedGroups, key = { "${it.categoryLabel}_${it.keyName}" }) { group ->
-                GroupedSummaryRowCard(group = group, onClick = { onSelectGroup(group) })
-            }
-        }
-
-        if (groups.size > pageSize) {
-            item {
-                PaginationBar(currentPage = currentPage, totalPages = totalPages, onPrev = { if (currentPage > 0) currentPage-- }, onNext = { if (currentPage < totalPages - 1) currentPage++ })
-            }
-        }
-    }
-}
-
-@Composable
-private fun TransactionPageScreen(
-    shopNames: List<String>,
-    loanLenders: List<String>,
-    receivablePersons: List<String>,
-    shopDueGroups: List<GroupedEntry>,
-    loanGroups: List<GroupedEntry>,
-    receivableGroups: List<GroupedEntry>,
-    onAddParty: (LedgerKind, String) -> Unit,
-    onSaveShopDue: (shop: String, dueAmt: Double, isDeposit: Boolean, note: String) -> Unit,
-    onSaveLoanOrReceivable: (kind: LedgerKind, person: String, amt: Double, isRepayment: Boolean, note: String) -> Unit,
-    onSelectGroup: (GroupedEntry) -> Unit
-) {
-    var selectedTabIndex by remember { mutableIntStateOf(0) }
-    val tabs = listOf("দোকানদার", "ঋণ", "আমি পাবো")
-
-    val currentKind = when (selectedTabIndex) {
-        0 -> LedgerKind.SHOP_DUE
-        1 -> LedgerKind.LOAN
-        else -> LedgerKind.RECEIVABLE
-    }
-
-    val partyOptions = when (currentKind) {
-        LedgerKind.SHOP_DUE -> shopNames
-        LedgerKind.LOAN -> loanLenders
-        LedgerKind.RECEIVABLE -> receivablePersons
-    }
-
-    val activeGroups = when (currentKind) {
-        LedgerKind.SHOP_DUE -> shopDueGroups
-        LedgerKind.LOAN -> loanGroups
-        LedgerKind.RECEIVABLE -> receivableGroups
-    }
-
-    var isFormExpanded by remember(selectedTabIndex) { mutableStateOf(false) }
-    var selectedParty by remember(currentKind, partyOptions) { mutableStateOf(partyOptions.firstOrNull() ?: "") }
-    var showAddPartyBox by remember { mutableStateOf(false) }
-    var newPartyName by remember { mutableStateOf("") }
-
-    var primaryAmountText by remember { mutableStateOf("") }
-    var isRepaymentCheckbox by remember { mutableStateOf(false) }
-    var isDepositCheckbox by remember { mutableStateOf(false) }
-    var noteText by remember { mutableStateOf("") }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-
-    var currentPage by remember(selectedTabIndex) { mutableIntStateOf(0) }
-    val pageSize = 10
-    val totalPages = maxOf(1, ceil(activeGroups.size.toDouble() / pageSize).toInt())
-    if (currentPage >= totalPages) currentPage = totalPages - 1
-    val pagedGroups = activeGroups.drop(currentPage * pageSize).take(pageSize)
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        item {
-            TabRow(selectedTabIndex = selectedTabIndex) {
-                tabs.forEachIndexed { index, title ->
-                    Tab(selected = selectedTabIndex == index, onClick = { selectedTabIndex = index }, text = { Text(title, fontWeight = FontWeight.Bold, maxLines = 1) })
-                }
-            }
-        }
-
-        item {
-            Button(
-                onClick = { isFormExpanded = !isFormExpanded; errorMsg = null },
-                colors = ButtonDefaults.buttonColors(containerColor = NavyHeaderColor, contentColor = WhiteOnNavy),
-                modifier = Modifier.fillMaxWidth().height(46.dp)
-            ) {
-                Icon(if (isFormExpanded) Icons.Filled.Close else Icons.Filled.Add, contentDescription = null)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (isFormExpanded) "ফরম লুকান" else "${tabs[selectedTabIndex]} লেনদেন যুক্ত করুন", fontWeight = FontWeight.Bold)
-            }
-        }
-
-        if (isFormExpanded) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        DropdownWithAddOption(
-                            label = "${tabs[selectedTabIndex]} নির্বাচন করুন",
-                            items = partyOptions,
-                            selectedItem = selectedParty,
-                            addOptionText = "নতুন নাম যোগ করুন",
-                            onSelectItem = { selectedParty = it; showAddPartyBox = false; errorMsg = null },
-                            onClickAddOption = { showAddPartyBox = true }
-                        )
-
-                        if (showAddPartyBox) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(value = newPartyName, onValueChange = { newPartyName = it }, label = { Text("নতুন নাম লিখুন") }, singleLine = true, modifier = Modifier.weight(1f))
-                                Button(
-                                    onClick = {
-                                        val clean = newPartyName.trim()
-                                        if (clean.isNotEmpty()) {
-                                            onAddParty(currentKind, clean)
-                                            selectedParty = clean
-                                            newPartyName = ""
-                                            showAddPartyBox = false
-                                        }
-                                    }
-                                ) { Text("যোগ") }
-                            }
-                        }
-
-                        OutlinedTextField(value = primaryAmountText, onValueChange = { primaryAmountText = it; errorMsg = null }, label = { Text("টাকার পরিমাণ") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
-
-                        if (currentKind == LedgerKind.SHOP_DUE) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = isDepositCheckbox, onCheckedChange = { isDepositCheckbox = it })
-                                Text("এটি পূর্বের বাকি বাবদ জমাকৃত টাকা")
-                            }
-                        } else {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = isRepaymentCheckbox, onCheckedChange = { isRepaymentCheckbox = it })
-                                Text("এটি ঋণ বা পাওনা পরিশোধের টাকা")
-                            }
-                        }
-
-                        OutlinedTextField(value = noteText, onValueChange = { noteText = it }, label = { Text("নোট (ঐচ্ছিক)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-
-                        if (errorMsg != null) Text(errorMsg!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-
-                        Button(
-                            onClick = {
-                                if (selectedParty.isBlank()) {
-                                    errorMsg = "অনুগ্রহ করে একটি নাম নির্বাচন বা যোগ করুন।"
-                                    return@Button
-                                }
-                                val pAmt = primaryAmountText.trim().toDoubleOrNull() ?: 0.0
-                                if (pAmt <= 0.0) {
-                                    errorMsg = "সঠিক টাকার পরিমাণ লিখুন।"
-                                    return@Button
-                                }
-
-                                if (currentKind == LedgerKind.SHOP_DUE) {
-                                    onSaveShopDue(selectedParty, pAmt, isDepositCheckbox, noteText.trim())
-                                } else {
-                                    onSaveLoanOrReceivable(currentKind, selectedParty, pAmt, isRepaymentCheckbox, noteText.trim())
-                                }
-
-                                primaryAmountText = ""
-                                isDepositCheckbox = false
-                                isRepaymentCheckbox = false
-                                noteText = ""
-                                isFormExpanded = false
-                            },
-                            modifier = Modifier.fillMaxWidth().height(46.dp)
-                        ) {
-                            Text("লেনদেন সংরক্ষণ করুন", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Text(text = "${tabs[selectedTabIndex]} লিস্ট", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = NavyHeaderColor)
-        }
-
-        if (pagedGroups.isEmpty()) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
-                    Text("${tabs[selectedTabIndex]} বিভাগে কোনো লেনদেন এখনো নেই।", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
-                }
-            }
-        } else {
-            items(pagedGroups, key = { "${it.categoryLabel}_${it.keyName}" }) { group ->
-                GroupedSummaryRowCard(group = group, onClick = { onSelectGroup(group) })
-            }
-        }
-
-        if (activeGroups.size > pageSize) {
-            item {
-                PaginationBar(currentPage = currentPage, totalPages = totalPages, onPrev = { if (currentPage > 0) currentPage-- }, onNext = { if (currentPage < totalPages - 1) currentPage++ })
-            }
-        }
-    }
-}
-
-@Composable
-private fun GroupedSummaryRowCard(group: GroupedEntry, onClick: () -> Unit) {
-    val statusColor = if (group.isPositive) BalanceGreenDark else ExpenseRedDark
-
-    Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(group.keyName, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("সর্বশেষ তারিখ: ${group.latestDate}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(horizontalAlignment = Alignment.End) {
-                Text(group.latestShortStatus, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = statusColor, maxLines = 1)
-                Text("${group.entries.size}টি এন্ট্রি", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-            }
         }
     }
 }
@@ -4313,24 +4382,18 @@ private fun SettingsManagementScreen(
         }
 
         item {
-            Card(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = NavyHeaderColor),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 12.dp, start = 12.dp, end = 12.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "This App is Developed By - Sanaul Islam",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = NeonLimeAccent,
-                        textAlign = TextAlign.Center
-                    )
-                }
+                Text(
+                    text = "This App is Developed By - Sanaul Islam",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
             }
         }
     }
