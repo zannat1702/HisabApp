@@ -49,7 +49,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -63,7 +62,6 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
@@ -76,7 +74,6 @@ import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -162,7 +159,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private val NavyHeaderColor = Color(0xFF131C80)
-private val LightBlueIndicator = Color(0xFF313EA8)
 private val WhiteOnNavy = Color.White
 
 private val DarkCanvasBg = Color(0xFF060707)
@@ -224,18 +220,6 @@ private data class VoiceDraft(
     val isMissingParty: Boolean,
     val summaryForUser: String,
     val finalSuccessMessage: String
-)
-
-private data class VoiceChatMessage(
-    val id: String,
-    val text: String,
-    val fromUser: Boolean,
-    val time: String
-)
-
-private data class VoiceDraftSummaryRow(
-    val label: String,
-    val value: String
 )
 
 private enum class VoiceStage {
@@ -1075,166 +1059,6 @@ private fun buildDraftSummaryRows(draft: VoiceDraft?): List<VoiceDraftSummaryRow
         }
         if (draft.amount != null && draft.amount > 0.0) {
             add(VoiceDraftSummaryRow("টাকার পরিমাণ", formatTk(draft.amount)))
-        }
-    }
-}
-
-@Composable
-private fun ActiveVoicePanel(
-    messages: List<VoiceChatMessage>,
-    isAssistantSpeaking: Boolean,
-    draftSummaryRows: List<VoiceDraftSummaryRow>,
-    draftReady: Boolean,
-    draftIsNewParty: Boolean,
-    onConfirm: () -> Unit,
-    onCancel: () -> Unit,
-    onStop: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF141824)),
-        border = BorderStroke(1.dp, NeonLimeAccent.copy(alpha = 0.45f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Mic,
-                        contentDescription = null,
-                        tint = NeonLimeAccent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = if (isAssistantSpeaking) "ভয়েস এসিস্ট্যান্ট বলছে..." else "ভয়েস এসিস্ট্যান্ট শুনছে...",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = NeonLimeAccent
-                    )
-                }
-                IconButton(onClick = onStop, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = Icons.Filled.Stop,
-                        contentDescription = "বন্ধ করুন",
-                        tint = Color(0xFFFF8A8A),
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-
-            if (messages.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    messages.takeLast(4).forEach { msg ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = if (msg.fromUser) Arrangement.End else Arrangement.Start
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (msg.fromUser) LightBlueIndicator else Color(0xFF23293A),
-                                contentColor = Color.White,
-                                modifier = Modifier.widthIn(max = 280.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(text = msg.text, fontSize = 12.sp, lineHeight = 16.sp)
-                                    Text(
-                                        text = msg.time,
-                                        fontSize = 9.sp,
-                                        color = Color.White.copy(alpha = 0.65f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (draftSummaryRows.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFF1D2436),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (draftIsNewParty) {
-                            Text(
-                                text = "নতুন নাম তালিকায় যুক্ত হবে",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = NeonLimeAccent
-                            )
-                        }
-                        draftSummaryRows.forEach { row ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = row.label,
-                                    fontSize = 11.sp,
-                                    color = Color.White.copy(alpha = 0.75f)
-                                )
-                                Text(
-                                    text = row.value,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (draftReady) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onConfirm,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = BalanceGreenDark,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier.weight(1f).height(38.dp)
-                    ) {
-                        Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("সেভ করুন", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                    OutlinedButton(
-                        onClick = onCancel,
-                        border = BorderStroke(1.dp, Color(0xFFFF8A8A)),
-                        modifier = Modifier.weight(1f).height(38.dp)
-                    ) {
-                        Icon(Icons.Filled.Close, contentDescription = null, tint = Color(0xFFFF8A8A), modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("বাতিল", fontSize = 12.sp, color = Color(0xFFFF8A8A), fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
         }
     }
 }
@@ -2688,7 +2512,7 @@ fun HisabAppRoot() {
                     ) {
                         val draft = pendingDraft
                         ActiveVoicePanel(
-                            messages = voiceChatMessages,
+                            messages = voiceChatMessages.toList(),
                             isAssistantSpeaking = isAssistantSpeaking,
                             draftSummaryRows = buildDraftSummaryRows(draft),
                             draftReady = draft != null && draft.amount != null && draft.amount > 0.0 && !draft.partyOrSourceName.isNullOrBlank(),
@@ -3145,7 +2969,7 @@ private fun QuickAddEntryPopupDialog(
     onSaveShopDue: (shop: String, amount: Double, isDeposit: Boolean, note: String) -> Unit,
     onSaveLoanOrReceivable: (kind: LedgerKind, person: String, amount: Double, isRepayment: Boolean, note: String) -> Unit
 ) {
-    var selectedMode by remember { mutableIntStateOf(0) } // 0: আয়, 1: ব্যয়, 2: সঞ্চয়, 3: লেনদেন
+    var selectedMode by remember { mutableIntStateOf(0) }
     var ledgerKind by remember { mutableStateOf(LedgerKind.SHOP_DUE) }
 
     val activeOptions = when (selectedMode) {
@@ -4508,7 +4332,6 @@ private fun SettingsManagementScreen(
             }
         }
 
-        // Separate Section 1: আয়ের উৎস
         item {
             CommaListWithCheckedDropdownBox(
                 sectionTitle = "আয়ের উৎস",
@@ -4523,7 +4346,6 @@ private fun SettingsManagementScreen(
             )
         }
 
-        // Separate Section 2: ব্যয়ের খাত
         item {
             CommaListWithCheckedDropdownBox(
                 sectionTitle = "ব্যয়ের খাত",
@@ -4538,7 +4360,6 @@ private fun SettingsManagementScreen(
             )
         }
 
-        // Separate Section 3: সঞ্চয় একাউন্ট
         item {
             CommaListWithCheckedDropdownBox(
                 sectionTitle = "সঞ্চয় একাউন্ট",
@@ -4553,7 +4374,6 @@ private fun SettingsManagementScreen(
             )
         }
 
-        // Separate Section 4: বাকি খরচের দোকান
         item {
             CommaListWithCheckedDropdownBox(
                 sectionTitle = "বাকি খরচের দোকান",
@@ -4568,7 +4388,6 @@ private fun SettingsManagementScreen(
             )
         }
 
-        // Separate Section 5: ঋনদাতা
         item {
             CommaListWithCheckedDropdownBox(
                 sectionTitle = "ঋনদাতা",
@@ -4583,7 +4402,6 @@ private fun SettingsManagementScreen(
             )
         }
 
-        // Separate Section 6: আমি পাবো
         item {
             CommaListWithCheckedDropdownBox(
                 sectionTitle = "আমি পাবো",
